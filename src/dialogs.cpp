@@ -1171,8 +1171,8 @@ void RefreshLister(HWND hwnd, ListerState* st) {
     SetWindowTextW(hwnd, (L"Просмотр — " + name + L" · " + mode).c_str());
     if (st->hint) {
         SetWindowTextW(st->hint,
-                        L"1 ANSI · 2 OEM · 3 UTF-8 · 4 UTF-16 · T текст · M markdown · H hex · "
-                        L"Ctrl+F поиск · F3 далее · G оглавление · C подсветка · F4 редактор · ESC закрыть");
+                        L"Ctrl+C копия · Ctrl+F поиск · F3 далее · 1 ANSI · 2 OEM · 3 UTF-8 · 4 UTF-16 · "
+                        L"T текст · M markdown · H hex · G оглавление · C подсветка · F4 редактор · ESC закрыть");
     }
 }
 
@@ -1248,6 +1248,16 @@ LRESULT CALLBACK ListerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     if (msg == WM_KEYDOWN) {
         HWND parent = GetParent(hwnd);
         auto* st = reinterpret_cast<ListerState*>(GetWindowLongPtrW(parent, GWLP_USERDATA));
+        const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+        // Ctrl+C и Ctrl+Insert — копирование выделенного в буфер. Проверка модификаторов
+        // обязательна: VK букв от раскладки не зависит, а раньше любое нажатие 'C'
+        // переключало подсветку и съедало клавишу — копирование не работало вовсе.
+        if (ctrlDown && !altDown && (wParam == 'C' || wParam == VK_INSERT)) {
+            SendMessageW(hwnd, WM_COPY, 0, 0);
+            return 0;
+        }
 
         if (wParam == VK_ESCAPE || wParam == VK_F10) {
             DestroyWindow(parent);
@@ -1266,7 +1276,7 @@ LRESULT CALLBACK ListerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ListerApplyFont(parent, st);
             return 0;
         }
-        if (st && wParam == 'W') {                                 // перенос строк
+        if (st && !ctrlDown && !altDown && wParam == 'W') {         // перенос строк
             st->wrap = !st->wrap;
             ListerApplyWrap(st);
             return 0;
@@ -1275,7 +1285,7 @@ LRESULT CALLBACK ListerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ListerOpenPath(parent, st, st->path);
             return 0;
         }
-        if (st && (wParam == 'N' || wParam == 'P')) {              // следующий/предыдущий файл
+        if (st && !ctrlDown && !altDown && (wParam == 'N' || wParam == 'P')) {   // следующий/предыдущий файл
             ListerStep(parent, st, wParam == 'N' ? 1 : -1);
             return 0;
         }
@@ -1293,16 +1303,16 @@ LRESULT CALLBACK ListerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             FindInLister(parent, st, true);
             return 0;
         }
-        if (st && wParam == 'G') {
+        if (st && !ctrlDown && !altDown && wParam == 'G') {
             ShowOutline(parent, st);
             return 0;
         }
-        if (st && wParam == 'C') {
+        if (st && !ctrlDown && !altDown && wParam == 'C') {         // подсветка синтаксиса
             st->syntaxOn = !st->syntaxOn;
             RefreshLister(parent, st);
             return 0;
         }
-        if (st) {
+        if (st && !ctrlDown && !altDown) {
             UINT cp = 0;
             bool switchCp = true;
             switch (wParam) {
