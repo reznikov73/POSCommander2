@@ -3357,7 +3357,11 @@ void App::Dispatch(int id) {
     }
     // Возвращаем фокус в список — как в Total Commander после команды.
     // Но не выдёргиваем его из inline-переименования (F2).
-    if (!ActivePanel()->IsInlineRenaming() && GetFocus() != prompt_) ActivePanel()->FocusList();
+    if (!ActivePanel()->IsInlineRenaming() && GetFocus() != prompt_) {
+        HWND focus = GetFocus();
+        HWND root = focus ? GetAncestor(focus, GA_ROOT) : nullptr;
+        if (!root || root == hwnd_) ActivePanel()->FocusList();
+    }
     UpdatePromptLabel();
 }
 
@@ -3370,6 +3374,14 @@ bool App::PreTranslate(const MSG& msg) {
         if (msg.wParam == VK_SHIFT || msg.wParam == VK_LSHIFT || msg.wParam == VK_RSHIFT) shiftHeld_ = true;
     } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
         if (msg.wParam == VK_SHIFT || msg.wParam == VK_LSHIFT || msg.wParam == VK_RSHIFT) shiftHeld_ = false;
+    }
+
+    // Немодальные окна (просмотрщик F3, справочник F1) обрабатывают клавиши сами.
+    // Иначе F3 в просмотрщике открыл бы ещё одно окно, а Esc закрывал бы панель.
+    {
+        HWND focus = GetFocus();
+        HWND root = focus ? GetAncestor(focus, GA_ROOT) : nullptr;
+        if (root && root != hwnd_) return false;
     }
 
     // Правка имени в строке панели: весь ввод принадлежит EDIT. Иначе Enter
@@ -4189,6 +4201,7 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 dropTarget_->Release();
                 dropTarget_ = nullptr;
             }
+            CloseLister();
             SaveState();
             DestroyWindow(hwnd_);
             return 0;

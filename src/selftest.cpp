@@ -1,5 +1,6 @@
 #include "selftest.h"
 
+#include "dialogs.h"
 #include "ftp.h"
 #include "archive.h"
 #include "zip.h"
@@ -292,6 +293,9 @@ int RunSelfTest() {
     rep.Check(MatchMask(L"a.txt", L"*.txt"), L"MatchMask: *.txt совпадает");
     rep.Check(!MatchMask(L"a.bin", L"*.txt"), L"MatchMask: *.txt не совпадает");
     rep.Check(SplitMasks(L"*.txt;*.bin").size() == 2, L"SplitMasks: две маски");
+
+    std::wstring mdDetail;
+    rep.Check(MarkdownTableRtfSelfTest(mdDetail), L"Markdown: таблица даёт валидный RTF", mdDetail);
 
     rep.Check(ShellCopyMove(nullptr, {a}, dest, false, true), L"ShellCopyMove: копирование");
     const std::wstring copy = dest + L"\\a.txt";

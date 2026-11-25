@@ -243,6 +243,18 @@ struct ListerState {
     HWND hint = nullptr;
 };
 
+// Одно окно просмотрщика на приложение: повторный F3 обновляет уже открытое,
+// а не плодит окна с одинаковой геометрией.
+HWND g_listerHwnd = nullptr;
+ListerState* g_listerSt = nullptr;
+
+void ForgetListerWindow(HWND hwnd) {
+    if (g_listerHwnd == hwnd) {
+        g_listerHwnd = nullptr;
+        g_listerSt = nullptr;
+    }
+}
+
 // Автоопределение: BOM UTF-16 / UTF-8, иначе проверка на корректный UTF-8, иначе ANSI.
 UINT DetectCodepage(const std::vector<BYTE>& raw) {
     if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return 1200;
@@ -491,12 +503,11 @@ void EmitTable(std::string& out, const std::vector<std::vector<std::wstring>>& r
     for (size_t r = 0; r < rows.size(); ++r) {
         out += "\\trowd\\trgaph60\\trleft0\\trrh0";
         for (size_t c = 0; c < cols; ++c) {
-            char buf[64]{};
-            snprintf(buf, sizeof(buf), "\\clbrdrt\\brdrs\\brdrw6\\brdrcf3\\clbrdrb\\brdrs\\brdrw6\\brdrcf3"
-                                       "\\clbrdrl\\brdrs\\brdrw6\\brdrcf3\\clbrdrr\\brdrs\\brdrw6\\brdrcf3"
-                                       "\\cellx%d",
-                     cellx[c]);
-            out += buf;
+            // Описание ячейки собираем строкой: фиксированный буфер обрезал его,
+            // \\cellx пропадал, и RichEdit отвергал весь RTF (пустое поле).
+            out += "\\clbrdrt\\brdrs\\brdrw6\\brdrcf3\\clbrdrb\\brdrs\\brdrw6\\brdrcf3"
+                   "\\clbrdrl\\brdrs\\brdrw6\\brdrcf3\\clbrdrr\\brdrs\\brdrw6\\brdrcf3\\cellx";
+            out += std::to_string(cellx[c]);
         }
         out += "\\intbl ";
         for (size_t c = 0; c < cols; ++c) {
@@ -669,7 +680,7 @@ DWORD CALLBACK RtfStreamIn(DWORD_PTR cookie, LPBYTE buff, LONG cb, LONG* pcb) {
     return 0;
 }
 
-void ShowMarkdown(HWND edit, const std::wstring& text,
+bool ShowMarkdown(HWND edit, const std::wstring& text,
                   std::vector<std::pair<std::wstring, std::wstring>>& links,
                   std::vector<std::pair<int, std::wstring>>& outline) {
     links.clear();
@@ -683,7 +694,13 @@ void ShowMarkdown(HWND edit, const std::wstring& text,
     EDITSTREAM es{};
     es.dwCookie = (DWORD_PTR)&in;
     es.pfnCallback = RtfStreamIn;
-    SendMessageW(edit, EM_STREAMIN, SF_RTF, (LPARAM)&es);
+    const LRESULT chars = SendMessageW(edit, EM_STREAMIN, SF_RTF, (LPARAM)&es);
+    if (chars <= 0 || es.dwError != 0) {
+        // Любой сбой RTF не должен оставлять пустое поле: показываем сырой текст.
+        SetWindowTextW(edit, text.c_str());
+        return false;
+    }
+    return true;
 }
 
 // Снимаем подсветку со всего текста: фон возвращается к автоматическому.
@@ -1067,6 +1084,7 @@ void ShowOutline(HWND parent, ListerState* st) {
         }
     }
     DestroyWindow(hwnd);
+    if (!IsWindow(parent)) return;   // главное окно закрыли — просмотрщик и st уже уничтожены
     EnableWindow(parent, TRUE);
     SetActiveWindow(parent);
 
@@ -1094,6 +1112,7 @@ void FindInLister(HWND parent, ListerState* st, bool ask, bool backward = false)
     std::wstring needle = st->findNeedle;
     if (ask) {
         if (!InputBox(parent, L"Поиск по тексту", L"Найти:", needle, false)) return;
+        if (!IsWindow(parent)) return;   // просмотрщик закрыли, пока был диалог
         st->findNeedle = needle;
     }
     if (needle.empty()) return;
@@ -1146,7 +1165,10 @@ void RefreshLister(HWND hwnd, ListerState* st) {
             body += L"\r\n… файл обрезан";
         }
         if (st->markdown && st->rich) {
-            ShowMarkdown(st->edit, body, st->links, st->outline);
+            if (!ShowMarkdown(st->edit, body, st->links, st->outline)) {
+                st->markdown = false;
+                SetWindowTextW(st->edit, body.c_str());
+            }
         } else {
             SetWindowTextW(st->edit, body.c_str());
             const size_t dot = st->path.find_last_of(L'.');
@@ -1437,6 +1459,7 @@ LRESULT CALLBACK ListerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     WritePrivateProfileStringW(L"Lister", L"H", buf, iniPath.c_str());
                 }
                 if (st->font) DeleteObject(st->font);
+                ForgetListerWindow(hwnd);
                 delete st;
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1662,7 +1685,76 @@ bool InputBox(HWND owner, const std::wstring& title, const std::wstring& prompt,
     return false;
 }
 
+bool MarkdownTableRtfSelfTest(std::wstring& detail) {
+    // 2-колоночная таблица, затем 3-колоночная: именно эта последовательность
+    // ломала разбор, когда в описании ячейки терялся \cellx.
+    const std::wstring md = L"| A | B |\r\n"
+                            L"|---|---|\r\n"
+                            L"| 1 | 2 |\r\n"
+                            L"\r\n"
+                            L"| X | Y | Z |\r\n"
+                            L"|---|---|---|\r\n"
+                            L"| 7 | 8 | 9 |\r\n";
+    const std::string rtf = MarkdownToRtf(md);
+
+    LoadLibraryW(L"msftedit.dll");
+    HWND host = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 10, 10, nullptr, nullptr,
+                                g_inst, nullptr);
+    HWND edit = host ? CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | ES_MULTILINE, 0, 0, 10, 10, host,
+                                       nullptr, g_inst, nullptr)
+                     : nullptr;
+    if (!edit) {
+        if (host) DestroyWindow(host);
+        detail = L"RichEdit недоступен — проверка пропущена";
+        return true;
+    }
+
+    RtfInput in{&rtf, 0};
+    EDITSTREAM es{};
+    es.dwCookie = (DWORD_PTR)&in;
+    es.pfnCallback = RtfStreamIn;
+    const LRESULT chars = SendMessageW(edit, EM_STREAMIN, SF_RTF, (LPARAM)&es);
+    const LRESULT len = SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0);
+    std::wstring text((size_t)(len > 0 ? len : 0) + 1, L'\0');
+    if (len > 0) SendMessageW(edit, WM_GETTEXT, (WPARAM)(len + 1), (LPARAM)text.data());
+    DestroyWindow(edit);
+    DestroyWindow(host);
+
+    const bool hasCells = text.find(L'7') != std::wstring::npos && text.find(L'9') != std::wstring::npos;
+    detail = L"EM_STREAMIN=" + std::to_wstring((long long)chars) + L", dwError=" +
+             std::to_wstring((unsigned long long)es.dwError) + L", знаков=" + std::to_wstring((long long)len);
+    return es.dwError == 0 && chars > 0 && hasCells;
+}
+
+void CloseLister() {
+    if (g_listerHwnd && IsWindow(g_listerHwnd)) SendMessageW(g_listerHwnd, WM_CLOSE, 0, 0);
+}
+
 void ShowLister(HWND owner, const std::wstring& path, const std::vector<std::wstring>& siblings) {
+    // Повторный F3 обновляет уже открытое окно: так N/P не теряют список файлов,
+    // а окна не ложатся друг на друга с одинаковой геометрией из INI.
+    if (g_listerHwnd && IsWindow(g_listerHwnd) && g_listerSt) {
+        g_listerSt->siblings = siblings;
+        g_listerSt->siblingIndex = -1;
+        for (size_t i = 0; i < siblings.size(); ++i) {
+            if (SamePath(siblings[i], path)) {
+                g_listerSt->siblingIndex = (int)i;
+                break;
+            }
+        }
+        g_listerSt->findNeedle.clear();   // поиск от прежнего файла не должен мешать
+        LogDebug(L"lister: обновление открытого окна '" + path + L"'");
+        if (!ListerOpenPath(g_listerHwnd, g_listerSt, path)) return;
+        ShowWindow(g_listerHwnd, SW_RESTORE);
+        SetForegroundWindow(g_listerHwnd);
+        SetFocus(g_listerSt->edit ? g_listerSt->edit : g_listerHwnd);
+        return;
+    }
+    if (g_listerHwnd && !IsWindow(g_listerHwnd)) {
+        g_listerHwnd = nullptr;
+        g_listerSt = nullptr;
+    }
+
     std::vector<BYTE> raw;
     std::wstring error;
     if (!ReadWholeFile(path, raw, error)) {
@@ -1733,6 +1825,8 @@ void ShowLister(HWND owner, const std::wstring& path, const std::vector<std::wst
     width = frame.right - frame.left;
     height = frame.bottom - frame.top;
 
+    // Немодальное отдельное окно: главное окно остаётся рабочим, а просмотрщик
+    // можно убрать за него (не owned). Вместе с приложением его закрывает CloseLister().
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"POSLister2", title.c_str(),
                                 WS_OVERLAPPEDWINDOW | WS_VISIBLE, frame.left, frame.top,
                                 width, height, nullptr, nullptr, g_inst, st);
@@ -1741,26 +1835,12 @@ void ShowLister(HWND owner, const std::wstring& path, const std::vector<std::wst
         delete st;
         return;
     }
-    LogDebug(L"lister: окно создано");
+    LogDebug(L"lister: окно создано (немодальное)");
+    g_listerHwnd = hwnd;
+    g_listerSt = st;
 
-    // Модальный режим: владелец отключается, поэтому ввод (в том числе ESC/F3/F10)
-    // гарантированно попадает в просмотрщик, а не в список файлов.
-    bool ownerEnabled = owner && IsWindow(owner) && IsWindowEnabled(owner);
-    if (ownerEnabled) EnableWindow(owner, FALSE);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
-
-    MSG msg{};
-    while (IsWindow(hwnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    if (ownerEnabled && IsWindow(owner)) {
-        EnableWindow(owner, TRUE);
-        SetForegroundWindow(owner);
-        SetFocus(owner);
-    }
 }
 
 // ---------- подключение к FTP ----------

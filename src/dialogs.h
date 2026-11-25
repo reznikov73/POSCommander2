@@ -43,5 +43,12 @@ void FtpProgressClose();
 // siblings — файлы панели для N/P и Alt+←/→ (пусто — переходы недоступны).
 void ShowLister(HWND owner, const std::wstring& path, const std::vector<std::wstring>& siblings = {});
 
+// Закрыть окно просмотрщика, если оно открыто (вызывается при выходе из приложения).
+void CloseLister();
+
+// Регрессия Markdown-таблиц: стримит RTF в RichEdit и проверяет, что пара
+// «таблица 2 колонки → таблица 3 колонки» принимается целиком.
+bool MarkdownTableRtfSelfTest(std::wstring& detail);
+
 // «О программе»: версия, разработчик и контакты (ссылки кликабельны).
 void ShowAbout(HWND owner);
