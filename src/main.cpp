@@ -1696,7 +1696,7 @@ void App::DoRename() {
             ShowError(L"Не удалось переименовать:\n" + error);
             return;
         }
-        panel->Reload();
+        panel->ReloadTo(name);
         return;
     }
 
@@ -1711,8 +1711,7 @@ void App::DoRename() {
     }
     LogDebug(L"rename OK");
     UndoPushRename(from, to);
-    panel->Reload();
-    panel->SetCursorIndex(panel->CursorIndex());
+    panel->ReloadTo(name);
     UpdatePromptLabel();
 }
 
@@ -1774,7 +1773,7 @@ void App::DoMkdir(Panel* target, const std::wstring& initialName) {
             ShowError(L"Не удалось создать каталог:\n" + error);
             return;
         }
-        panel->Reload();
+        panel->ReloadTo(name);
         return;
     }
 
@@ -1795,8 +1794,7 @@ void App::DoMkdir(Panel* target, const std::wstring& initialName) {
             return;
         }
     }
-    panel->Reload();
-    panel->SetCursorIndex(panel->CursorIndex());
+    panel->ReloadTo(name);
 }
 
 void App::DoDelete(bool permanent) {

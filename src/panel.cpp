@@ -2216,7 +2216,11 @@ void Panel::ApplyEntries(const std::wstring& focus, int fallbackIndex) {
     InvalidateRect(list_, nullptr, FALSE);
 }
 
-void Panel::Reload() {
+void Panel::Reload() { ReloadInternal(nullptr); }
+
+void Panel::ReloadTo(const std::wstring& focus) { ReloadInternal(&focus); }
+
+void Panel::ReloadInternal(const std::wstring* forcedFocus) {
     // Пока идёт переименование в строке, перечитывать каталог нельзя: автообновление
     // (наблюдение за каталогом) закрывало правку на первом же набранном символе.
     if (IsInlineRenaming() && !renameEnding_) {
@@ -2225,14 +2229,23 @@ void Panel::Reload() {
     }
     if (branch_) {                      // в ветке список собирается заново обходом поддерева
         std::wstring focus;
-        Entry* cur = Cursor();
-        if (cur && !cur->isUp) focus = cur->name;
+        if (forcedFocus) {
+            focus = *forcedFocus;
+        } else {
+            Entry* cur = Cursor();
+            if (cur && !cur->isUp) focus = cur->name;
+        }
         LoadBranchListing(focus);
         return;
     }
+
     std::wstring focus;
-    Entry* cur = Cursor();
-    if (cur && !cur->isUp) focus = cur->name;
+    if (forcedFocus) {
+        focus = *forcedFocus;
+    } else {
+        Entry* cur = Cursor();
+        if (cur && !cur->isUp) focus = cur->name;
+    }
 
     std::vector<std::wstring> marked;
     for (auto& e : entries_) {

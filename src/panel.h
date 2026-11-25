@@ -22,6 +22,8 @@ public:
 
     bool Navigate(const std::wstring& dir, const std::wstring& focus = L"", bool keepCursor = false);
     void Reload();
+    // Перечитать и поставить курсор на указанное имя (создание/переименование).
+    void ReloadTo(const std::wstring& focus);
     // Ветка (Ctrl+B): плоский список всех файлов поддерева.
     void ToggleBranch();
     bool InBranch() const { return branch_; }
@@ -159,6 +161,7 @@ private:
     LRESULT Proc(HWND, UINT, WPARAM, LPARAM);
 
     void ApplyEntries(const std::wstring& focus, int fallbackIndex);
+    void ReloadInternal(const std::wstring* forcedFocus);
     void ResetShiftMark();
     // Медленный клик по имени файла под курсором включает правку имени.
     void QueueInlineRenameOnClick(HWND list, LPARAM lParam);
