@@ -4010,9 +4010,20 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_ACTIVATEAPP:
+            if (!wParam) {
+                // Приложение ушло в фон: всплывающие списки подпапок не должны висеть
+                // поверх чужих окон и переживать деактивацию.
+                left_.HidePathHover();
+                right_.HidePathHover();
+            }
+            return 0;
+
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) {
                 shiftHeld_ = false;
+                left_.HidePathHover();
+                right_.HidePathHover();
             } else if (ActivePanel()) {
                 // Вернулись в окно — перечитываем каталог, как TC: снаружи могли
                 // появиться или исчезнуть файлы, пока мы были не в фокусе.

@@ -31,6 +31,7 @@ const int kStatusInfoId = 8;   // сводка «Отмечено: …» спр�
 const UINT_PTR kPathClickTimer = 7;   // отложенный переход по клику на компонент пути
 const UINT_PTR kHoverShowTimer = 8;   // показ списка содержимого каталога
 const UINT_PTR kHoverHideTimer = 9;   // скрытие списка
+const UINT_PTR kHoverWatchTimer = 10; // страховка: список не должен зависнуть
 const UINT_PTR kHoverCascadeTimer = 11;  // открытие подуровня при наведении на папку
 const UINT_PTR kRenameClickTimer = 12;    // медленный клик по имени: ждём, не двойной ли
 const UINT_PTR kWatchDebounceTimer = 14;  // пауза после изменений в каталоге перед Reload
@@ -1088,6 +1089,7 @@ void Panel::HidePathHover() {
     if (pathEdit_) {
         KillTimer(pathEdit_, kHoverShowTimer);
         KillTimer(pathEdit_, kHoverHideTimer);
+        KillTimer(pathEdit_, kHoverWatchTimer);
         KillTimer(pathEdit_, kHoverCascadeTimer);
     }
     CloseLevelsFrom(0);
@@ -1109,7 +1111,7 @@ bool Panel::CreateLevelWindow(HoverLevel& lv) {
         registered = true;
     }
 
-    lv.win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kHoverClass, L"", WS_POPUP | WS_BORDER,
+    lv.win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHoverClass, L"", WS_POPUP | WS_BORDER,
                              0, 0, 10, 10, hwnd_, nullptr, g_inst, this);
     if (!lv.win) return false;
 
@@ -1183,11 +1185,15 @@ int Panel::OpenLevel(const std::wstring& dir, int x, int y, int parentLevel, int
     const int height = rows * rowH + Scale(6, dpi_);
 
     // Сначала размеры и список, показ — последним: иначе видна пустая рамка и «прыжок».
-    SetWindowPos(lv.win, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+    SetWindowPos(lv.win, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
     MoveWindow(lv.list, 1, 1, width - 2, height - 2, FALSE);
     hover_.push_back(std::move(lv));
     ShowWindow(hover_.back().win, SW_SHOWNOACTIVATE);
-    if (pathEdit_) KillTimer(pathEdit_, kHoverHideTimer);
+    if (pathEdit_) {
+        KillTimer(pathEdit_, kHoverHideTimer);
+        // Watchdog: проверяет курсор независимо от WM_MOUSELEAVE.
+        SetTimer(pathEdit_, kHoverWatchTimer, 250, nullptr);
+    }
     return (int)hover_.size() - 1;
 }
 
@@ -1206,6 +1212,15 @@ void Panel::CloseLevelsFrom(size_t index) {
 // Первый уровень: под компонентом пути.
 void Panel::ShowPathHover() {
     if (!pathEdit_ || hoverChars_ < 0 || pathEditing_) return;
+
+    // Показ мог быть отложен на 350 мс: за это время окно могли свернуть
+    // или переключиться в другое приложение — тогда список не открываем.
+    HWND main = GetAncestor(hwnd_, GA_ROOT);
+    HWND fg = GetForegroundWindow();
+    if (!main || !fg || GetAncestor(fg, GA_ROOT) != main) {
+        HidePathHover();
+        return;
+    }
 
     const std::wstring dir = PathPartTarget(hoverChars_);
     if (dir.empty() || !IsDirectory(dir)) {
@@ -1230,6 +1245,21 @@ LRESULT CALLBACK Panel::HoverListProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     auto* self = reinterpret_cast<Panel*>(ref);
     if (self && self->pathEdit_) {
         switch (msg) {
+            case WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE;   // клик не должен активировать popup/менеджер
+
+            case WM_NCMOUSEMOVE: {
+                // Полоса прокрутки — non-client-область ListView: уход через неё
+                // тоже должен давать WM_NCMOUSELEAVE, иначе таймер не ставится.
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+                KillTimer(self->pathEdit_, kHoverHideTimer);
+                break;
+            }
+
             case WM_MOUSEMOVE: {
                 // где мышь: уровень и пункт
                 int levelIdx = -1, item = -1;
@@ -1266,7 +1296,8 @@ LRESULT CALLBACK Panel::HoverListProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
 
             case WM_MOUSELEAVE:
-                // Ушли со списка — закрываем, если курсор не на другом уровне каскада.
+            case WM_NCMOUSELEAVE:
+                // Ушли со списка (включая скроллбар) — ставим таймер скрытия.
                 SetTimer(self->pathEdit_, kHoverHideTimer, 350, nullptr);
                 break;
 
@@ -1325,11 +1356,24 @@ LRESULT CALLBACK Panel::HoverProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     }
 
     switch (msg) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+
         case WM_MOUSEMOVE:
+        case WM_NCMOUSEMOVE: {
+            // Рамка popup — тоже часть окна: без TME_LEAVE уход через неё
+            // не присылал WM_MOUSELEAVE, таймер скрытия оставался снятым.
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE | (msg == WM_NCMOUSEMOVE ? TME_NONCLIENT : 0);
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&tme);
             if (self && self->pathEdit_) KillTimer(self->pathEdit_, kHoverHideTimer);
             break;
+        }
 
         case WM_MOUSELEAVE:
+        case WM_NCMOUSELEAVE:
             if (self && self->pathEdit_) SetTimer(self->pathEdit_, kHoverHideTimer, 350, nullptr);
             break;
 
@@ -3442,6 +3486,13 @@ LRESULT CALLBACK Panel::PathEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (wParam == kHoverHideTimer) {
                 KillTimer(hwnd, kHoverHideTimer);
                 if (!self) return 0;
+                // В неактивном приложении продлевать таймер нечего: список скрываем.
+                HWND main = GetAncestor(hwnd, GA_ROOT);
+                HWND fg = GetForegroundWindow();
+                if (!main || !fg || GetAncestor(fg, GA_ROOT) != main) {
+                    self->HidePathHover();
+                    return 0;
+                }
                 // Пока курсор в зоне каскада (поле пути или любой уровень) — не скрываем.
                 POINT pt{};
                 GetCursorPos(&pt);
@@ -3450,6 +3501,24 @@ LRESULT CALLBACK Panel::PathEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     return 0;
                 }
                 self->HidePathHover();
+                return 0;
+            }
+            if (wParam == kHoverWatchTimer) {
+                KillTimer(hwnd, kHoverWatchTimer);
+                if (!self || self->hover_.empty()) return 0;
+                HWND main = GetAncestor(hwnd, GA_ROOT);
+                HWND fg = GetForegroundWindow();
+                if (!main || !fg || GetAncestor(fg, GA_ROOT) != main) {
+                    self->HidePathHover();
+                    return 0;
+                }
+                POINT pt{};
+                GetCursorPos(&pt);
+                if (!self->HoverZoneContains(pt)) {
+                    self->HidePathHover();
+                    return 0;
+                }
+                SetTimer(hwnd, kHoverWatchTimer, 250, nullptr);
                 return 0;
             }
             if (wParam == kPathClickTimer) {
@@ -3484,6 +3553,8 @@ LRESULT CALLBACK Panel::PathEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
 
         case WM_MOUSELEAVE:
+            // Курсор ушёл с поля пути — отложенный показ уже не нужен.
+            KillTimer(hwnd, kHoverShowTimer);
             if (self && self->pathEdit_) SetTimer(self->pathEdit_, kHoverHideTimer, 350, nullptr);
             break;
 
