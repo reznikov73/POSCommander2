@@ -202,6 +202,14 @@ const int kMaxToolbar = 64;
 class App;
 class PanelDropTarget;
 
+// Куда именно бросили: панель, конкретная папка (или её текущий каталог).
+struct DropTargetInfo {
+    int side = -1;
+    std::wstring path;
+    int row = -1;
+    bool folder = false;
+};
+
 
 // ---------- OLE drag & drop: источник CF_HDROP ----------
 
@@ -549,8 +557,9 @@ class App {
 public:
     bool Create(HINSTANCE inst);
     int Run();
-    DWORD OleDragEffect(POINTL pt, DWORD keyState) const;
+    DWORD OleDragEffect(POINTL pt, DWORD keyState, DropTargetInfo* info = nullptr) const;
     void OleDropFiles(POINTL pt, const std::vector<std::wstring>& files, bool move);
+    void SetDropHighlight(int side, int row);
 
 private:
     static LRESULT CALLBACK ProcStatic(HWND, UINT, WPARAM, LPARAM);
@@ -594,6 +603,7 @@ private:
     static LRESULT CALLBACK QueueProc(HWND, UINT, WPARAM, LPARAM);
     void RefreshQueueWindow();
     int PanelAtScreen(POINT screen) const;
+    bool ResolveDropTarget(POINTL pt, DropTargetInfo& info) const;
     // Распаковать один файл из архива во временный каталог; вернуть путь или пусто.
     std::wstring ExtractOneFromArchive(Panel* panel, const std::wstring& innerName);
     void DropOnPanel(int fromSide, int toSide);
@@ -664,6 +674,7 @@ private:
     ULONGLONG quickFilterAt_ = 0;
     bool dragging_ = false;             // внутреннее перетаскивание файлов
     int dragFromSide_ = 0;              // из какой панели тянут
+    int oleDragFromSide_ = -1;          // источник OLE-драга (-1 — внешний)
     bool shiftHeld_ = false;            // Shift по сообщениям окна
 
     // Очередь операций копирования/перемещения.
@@ -709,27 +720,40 @@ public:
 
     STDMETHODIMP DragEnter(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) override {
         if (!effect) return E_POINTER;
-        *effect = app_->OleDragEffect(pt, keyState);
-        if (*effect != DROPEFFECT_NONE && data) {
+        DropTargetInfo info;
+        app_->OleDragEffect(pt, keyState, &info);
+        bool targetOk = info.side >= 0;
+        if (targetOk && data) {
             FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-            if (data->QueryGetData(&fmt) != S_OK) *effect = DROPEFFECT_NONE;
+            if (data->QueryGetData(&fmt) != S_OK) targetOk = false;
         }
-        accepted_ = (*effect != DROPEFFECT_NONE);
+        // Панель принимаем даже если под курсором пока файл-источник (эффект NONE):
+        // иначе OLE перестанет присылать DragOver и папка в той же панели не сработает.
+        accepted_ = targetOk;
+        *effect = accepted_ ? ((keyState & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY) : DROPEFFECT_NONE;
+        app_->SetDropHighlight(accepted_ && info.folder ? info.side : -1,
+                               accepted_ && info.folder ? info.row : -1);
         return S_OK;
     }
     STDMETHODIMP DragOver(DWORD keyState, POINTL pt, DWORD* effect) override {
         if (!effect) return E_POINTER;
-        *effect = accepted_ ? app_->OleDragEffect(pt, keyState) : DROPEFFECT_NONE;
+        DropTargetInfo info;
+        *effect = accepted_ ? app_->OleDragEffect(pt, keyState, &info) : DROPEFFECT_NONE;
+        app_->SetDropHighlight(*effect != DROPEFFECT_NONE && info.folder ? info.side : -1,
+                               *effect != DROPEFFECT_NONE && info.folder ? info.row : -1);
         return S_OK;
     }
     STDMETHODIMP DragLeave() override {
         accepted_ = false;
+        app_->SetDropHighlight(-1, -1);
         return S_OK;
     }
     STDMETHODIMP Drop(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) override {
         if (!effect) return E_POINTER;
         accepted_ = false;
-        const DWORD targetEffect = app_->OleDragEffect(pt, keyState);
+        DropTargetInfo info;
+        const DWORD targetEffect = app_->OleDragEffect(pt, keyState, &info);
+        app_->SetDropHighlight(-1, -1);
         std::vector<std::wstring> files;
         if (targetEffect == DROPEFFECT_NONE || !ReadFiles(data, files)) {
             *effect = DROPEFFECT_NONE;
@@ -2503,28 +2527,91 @@ int App::PanelAtScreen(POINT screen) const {
     return -1;
 }
 
-DWORD App::OleDragEffect(POINTL pt, DWORD keyState) const {
+// path лежит внутри parent (без учёта регистра и разделителей).
+static bool IsPathInside(const std::wstring& path, const std::wstring& parent) {
+    if (path.size() <= parent.size()) return false;
+    if (!SamePath(path.substr(0, parent.size()), parent)) return false;
+    const wchar_t sep = path[parent.size()];
+    return sep == L'\\' || sep == L'/';
+}
+
+// Куда именно бросили: папка под курсором, иначе текущий каталог панели.
+bool App::ResolveDropTarget(POINTL pt, DropTargetInfo& info) const {
+    info = DropTargetInfo{};
     POINT p{pt.x, pt.y};
     const int side = PanelAtScreen(p);
-    if (side < 0) return DROPEFFECT_NONE;
+    if (side < 0) return false;
+
     const Panel* target = (side == 0) ? &left_ : &right_;
-    if (target->InFtp() || target->InArchive()) return DROPEFFECT_NONE;
+    if (target->InFtp() || target->InArchive() || target->Path().empty()) return false;
+
+    info.side = side;
+    info.path = target->Path();
+    HWND list = target->List();
+    if (!list) return true;
+
+    POINT client = p;
+    ScreenToClient(list, &client);
+    LVHITTESTINFO ht{};
+    ht.pt = client;
+    const int row = ListView_HitTest(list, &ht);
+    if (row >= 0 && row < (int)target->Entries().size()) {
+        const Entry& e = target->Entries()[row];
+        info.row = row;
+        if (e.isDir && !e.isUp) {
+            const std::wstring path = target->FullPathOf(e);
+            if (IsDirectory(path)) {
+                info.path = path;
+                info.folder = true;
+            }
+        }
+    }
+    return true;
+}
+
+void App::SetDropHighlight(int side, int row) {
+    left_.SetDropTarget(side == 0 ? row : -1);
+    right_.SetDropTarget(side == 1 ? row : -1);
+}
+
+DWORD App::OleDragEffect(POINTL pt, DWORD keyState, DropTargetInfo* info) const {
+    DropTargetInfo resolved;
+    if (!ResolveDropTarget(pt, resolved)) {
+        if (info) *info = DropTargetInfo{};
+        return DROPEFFECT_NONE;
+    }
+    if (info) *info = resolved;
+
+    // Своя панель, файл или пустое место: цель — тот же каталог, операция не нужна.
+    if (oleDragFromSide_ >= 0) {
+        const Panel* src = (oleDragFromSide_ == 0) ? &left_ : &right_;
+        if (!src->InBranch() && SamePath(resolved.path, src->Path())) return DROPEFFECT_NONE;
+    }
     return (keyState & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
 }
 
 void App::OleDropFiles(POINTL pt, const std::vector<std::wstring>& files, bool move) {
-    POINT p{pt.x, pt.y};
-    const int side = PanelAtScreen(p);
-    if (side < 0 || files.empty()) return;
-    Panel* target = (side == 0) ? &left_ : &right_;
-    if (target->InFtp() || target->InArchive()) {
-        MessageBoxW(hwnd_, L"Перетаскивание в FTP или архив не поддерживается. Используйте F5/F6.",
-                    L"Перетаскивание", MB_ICONINFORMATION | MB_OK);
-        return;
+    DropTargetInfo info;
+    const bool resolved = ResolveDropTarget(pt, info);
+    SetDropHighlight(-1, -1);
+    if (!resolved || files.empty()) return;
+
+    std::vector<std::wstring> sources;
+    for (const auto& file : files) {
+        // Папку нельзя бросить в саму себя или в своего потомка.
+        if (IsDirectory(file) && (SamePath(file, info.path) || IsPathInside(info.path, file))) {
+            MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        // Уже лежит в целевом каталоге — не копируем в себя (иначе ошибка оболочки).
+        if (SamePath(ParentPath(file), info.path)) continue;
+        sources.push_back(file);
     }
-    LogDebug(L"OLE drop files=" + std::to_wstring(files.size()) + L" move=" + std::to_wstring(move ? 1 : 0) +
-             L" target='" + target->Path() + L"'");
-    if (!ShellCopyMove(hwnd_, files, target->Path(), move)) {
+    if (sources.empty()) return;
+
+    LogDebug(L"OLE drop files=" + std::to_wstring(sources.size()) + L" move=" +
+             std::to_wstring(move ? 1 : 0) + L" target='" + info.path + L"'");
+    if (!ShellCopyMove(hwnd_, sources, info.path, move)) {
         ShowError(move ? L"Перемещение не выполнено или отменено." : L"Копирование не выполнено или отменено.");
     }
     left_.ClearMarks();
@@ -3974,10 +4061,15 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             std::vector<std::wstring> paths = panel->SelectedPaths();
             if (paths.empty()) return 0;
+            LogDebug(L"OLE drag start: side=" + std::to_wstring(panel->Side()) + L" files=" +
+                     std::to_wstring(paths.size()));
             auto* data = new FileDataObject(std::move(paths));
             auto* source = new FileDropSource();
             DWORD effect = 0;
+            oleDragFromSide_ = panel->Side();
             DoDragDrop(data, source, DROPEFFECT_COPY | DROPEFFECT_MOVE, &effect);
+            oleDragFromSide_ = -1;
+            LogDebug(L"OLE drag end: effect=" + std::to_wstring(effect));
             data->Release();
             source->Release();
             if (effect != DROPEFFECT_NONE) {

@@ -47,6 +47,7 @@ const int kTabBase = 200;     // 200..231 — вкладки панели
 const int kVolumeId = 4;      // строка "свободно из" под дисками
 
 const COLORREF kMarkedText = RGB(200, 0, 0);
+const COLORREF kDropTargetBg = RGB(204, 232, 255);
 const COLORREF kHiddenText = RGB(128, 128, 128);
 const COLORREF kActiveHeaderBg = RGB(204, 232, 255);
 const COLORREF kInactiveHeaderBg = RGB(240, 240, 240);
@@ -2226,6 +2227,7 @@ bool Panel::GoForward() {
 }
 
 void Panel::ApplyEntries(const std::wstring& focus, int fallbackIndex) {
+    dropRow_ = -1;
     ResetShiftMark();
     UpdateDriveBar();
     SyncTreeToPath();
@@ -2515,6 +2517,15 @@ void Panel::SetCursorIndex(int index) {
         ListView_RedrawItems(list_, index, index);
     }
     ListView_EnsureVisible(list_, index, FALSE);
+}
+
+void Panel::SetDropTarget(int index) {
+    if (dropRow_ == index) return;
+    const int old = dropRow_;
+    dropRow_ = index;
+    if (!list_) return;
+    if (old >= 0) ListView_RedrawItems(list_, old, old);
+    if (index >= 0) ListView_RedrawItems(list_, index, index);
 }
 
 // Дескрипторы наблюдения. Закрываются в деструкторе, то есть после выхода потока:
@@ -3067,7 +3078,7 @@ void Panel::DrawRowName(NMLVCUSTOMDRAW* cd) {
     if (ListView_GetItemRect(list_, index, &iconRect, LVIR_ICON) && iconRect.right > erase.left) {
         erase.left = iconRect.right;
     }
-    HBRUSH bg = CreateSolidBrush(GetSysColor(COLOR_WINDOW));
+    HBRUSH bg = CreateSolidBrush(index == dropRow_ ? kDropTargetBg : GetSysColor(COLOR_WINDOW));
     FillRect(cd->nmcd.hdc, &erase, bg);
     DeleteObject(bg);
 
@@ -3086,6 +3097,7 @@ void Panel::DrawRow(NMLVCUSTOMDRAW* cd) {
     int index = (int)cd->nmcd.dwItemSpec;
     if (index < 0 || index >= (int)entries_.size()) return;
     Entry& e = entries_[index];
+    if (index == dropRow_) cd->clrTextBk = kDropTargetBg;
     if (e.marked) {
         cd->clrText = kMarkedText;
     } else if (e.hidden()) {
@@ -3127,6 +3139,17 @@ void Panel::DrawCursorFrame(NMLVCUSTOMDRAW* cd) {
         LogDebug(L"рамка: custom-draw, панель " + std::to_wstring(side_) +
                  L", строка " + std::to_wstring(index));
     }
+}
+
+// Рамка папки-приёмника при перетаскивании: видна и на выделенной строке.
+void Panel::DrawDropFrame(NMLVCUSTOMDRAW* cd) {
+    const int index = (int)cd->nmcd.dwItemSpec;
+    if (index < 0 || index != dropRow_) return;
+    RECT rc{};
+    if (!ListView_GetItemRect(list_, index, &rc, LVIR_BOUNDS)) return;
+    HBRUSH br = CreateSolidBrush(RGB(0, 120, 215));
+    FrameRect(cd->nmcd.hdc, &rc, br);
+    DeleteObject(br);
 }
 
 // Та же рамка, но поверх уже отрисованного списка — вызывается из ListProc
@@ -3910,6 +3933,7 @@ LRESULT Panel::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         DrawRowName(cd);
                         // Неактивная панель: пунктирная рамка вокруг строки курсора.
                         DrawCursorFrame(cd);
+                        DrawDropFrame(cd);
                         return CDRF_DODEFAULT;
                     }
                     return CDRF_DODEFAULT;

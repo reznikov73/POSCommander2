@@ -53,6 +53,8 @@ public:
 
     int CursorIndex() const;
     void SetCursorIndex(int index);
+    // Подсветка папки-приёмника при перетаскивании (-1 — снять).
+    void SetDropTarget(int index);
     Entry* Cursor();
     const std::vector<Entry>& Entries() const { return entries_; }
     std::wstring FullPathOf(const Entry& e) const;
@@ -238,6 +240,7 @@ private:
     int pendingPathChar_ = 0;       // символ пути, по которому был клик (переход по таймеру)
 
     int lastCursor_ = 0;           // прошлая позиция курсора (для Shift+клик)
+    int dropRow_ = -1;             // строка-папка под курсором при перетаскивании
     bool programmaticCursor_ = false;   // курсор двигаем сами, а не мышью
     int cursorRow_ = -1;           // строка курсора: рамка неактивной панели рисуется по ней — LVIS_FOCUSED в списке без фокуса ненадёжен
     bool clickShift_ = false;      // Shift был зажат в момент клика
@@ -273,6 +276,7 @@ private:
     void DrawRowName(NMLVCUSTOMDRAW* cd);
     void DrawRow(NMLVCUSTOMDRAW* cd);
     void DrawCursorFrame(NMLVCUSTOMDRAW* cd);
+    void DrawDropFrame(NMLVCUSTOMDRAW* cd);
     void PaintCursorOverlay();   // пунктир поверх WM_PAINT списка — не зависит от стадий custom draw
     void FillDispInfo(NMLVDISPINFO* info);
 
