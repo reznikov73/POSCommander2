@@ -981,7 +981,7 @@ void App::BuildMenu() {
     AppendMenuW(tools, MF_STRING, IDM_DIFF, L"Сравнить &файлы…");
     AppendMenuW(tools, MF_STRING, IDM_BATCH_RENAME, L"&Пакетное переименование…\tCtrl+M");
     AppendMenuW(tools, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(tools, MF_STRING, IDM_PALETTE, L"&Команды…\tCtrl+Shift+P");
+    AppendMenuW(tools, MF_STRING, IDM_PALETTE, L"&Команды…\tCtrl+P");
     AppendMenuW(tools, MF_STRING, IDM_SWAP, L"С&менить панели\tCtrl+U");
     AppendMenuW(menu_, MF_POPUP, (UINT_PTR)tools, L"&Инструменты");
 
@@ -4154,12 +4154,13 @@ bool App::PreTranslate(const MSG& msg) {
         if (msg.wParam == VK_SHIFT || msg.wParam == VK_LSHIFT || msg.wParam == VK_RSHIFT) shiftHeld_ = false;
     }
 
-    // Ctrl+Shift+P — палитра команд. Обрабатываем до проверки фокуса: палитра
-    // должна работать и когда фокус в просмотрщике F3 или в справочнике F1.
+    // Ctrl+P (и Ctrl+Shift+P) — палитра команд. Обрабатываем до проверки фокуса:
+    // палитра должна работать и когда фокус в просмотрщике F3 или в справочнике F1.
+    // Ctrl+P без Shift — потому что левые Ctrl+Shift Windows может забирать
+    // на переключение раскладки, и сочетание тогда не доходит до окна.
     if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
         const bool ctrlNow = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        const bool shiftNow = (GetKeyState(VK_SHIFT) & 0x8000) != 0 || shiftHeld_;
-        if (ctrlNow && shiftNow && msg.wParam == 'P') {
+        if (ctrlNow && msg.wParam == 'P') {
             ShowPalette();
             return true;
         }
