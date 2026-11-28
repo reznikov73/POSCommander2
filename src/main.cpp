@@ -3120,6 +3120,69 @@ void App::SaveState() {
     SaveSettings();
 }
 
+// ---------- запуск системных команд ----------
+
+static bool EndsWithNoCase(const std::wstring& text, const wchar_t* tail) {
+    const size_t n = wcslen(tail);
+    if (text.size() < n) return false;
+    return _wcsicmp(text.c_str() + (text.size() - n), tail) == 0;
+}
+
+// Разбор: программа (можно в кавычках) и остаток как параметры.
+static void SplitCommandLine(const std::wstring& cmd, std::wstring& program, std::wstring& params) {
+    program.clear();
+    params.clear();
+    size_t i = cmd.find_first_not_of(L" \t");
+    if (i == std::wstring::npos) return;
+    if (cmd[i] == L'"') {
+        const size_t end = cmd.find(L'"', i + 1);
+        if (end == std::wstring::npos) {
+            program = cmd.substr(i + 1);
+            return;
+        }
+        program = cmd.substr(i + 1, end - i - 1);
+        params = Trim(cmd.substr(end + 1));
+    } else {
+        const size_t end = cmd.find_first_of(L" \t", i);
+        program = cmd.substr(i, end == std::wstring::npos ? std::wstring::npos : end - i);
+        if (end != std::wstring::npos) params = Trim(cmd.substr(end));
+    }
+}
+
+// Полный путь к программе из PATH (пусто — не нашли).
+static std::wstring ResolveProgram(const std::wstring& program) {
+    wchar_t buf[MAX_PATH * 4]{};
+    if (SearchPathW(nullptr, program.c_str(), L".exe", MAX_PATH * 4, buf, nullptr) > 0) return buf;
+    if (SearchPathW(nullptr, program.c_str(), nullptr, MAX_PATH * 4, buf, nullptr) > 0) return buf;
+    return L"";
+}
+
+// Консольная программа? Читаем Subsystem из PE-заголовка.
+static bool IsConsoleApp(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    bool console = false;
+    IMAGE_DOS_HEADER dos{};
+    DWORD read = 0;
+    if (ReadFile(f, &dos, sizeof(dos), &read, nullptr) && dos.e_magic == IMAGE_DOS_SIGNATURE &&
+        SetFilePointer(f, dos.e_lfanew, nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER) {
+        DWORD sig = 0;
+        if (ReadFile(f, &sig, sizeof(sig), &read, nullptr) && sig == IMAGE_NT_SIGNATURE) {
+            IMAGE_FILE_HEADER fh{};
+            if (ReadFile(f, &fh, sizeof(fh), &read, nullptr)) {
+                IMAGE_OPTIONAL_HEADER32 oh{};
+                const DWORD want = fh.SizeOfOptionalHeader < sizeof(oh) ? fh.SizeOfOptionalHeader : (DWORD)sizeof(oh);
+                if (ReadFile(f, &oh, want, &read, nullptr)) {
+                    console = (oh.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI);
+                }
+            }
+        }
+    }
+    CloseHandle(f);
+    return console;
+}
+
 void App::RunCommandLine() {
     wchar_t buf[4096]{};
     GetWindowTextW(prompt_, buf, 4096);
@@ -3168,7 +3231,34 @@ void App::ExecuteCommand(const std::wstring& command) {
     }
 
     std::wstring cwd = ActivePanel()->Path();
-    HINSTANCE r = ShellExecuteW(hwnd_, L"open", command.c_str(), nullptr, cwd.c_str(), SW_SHOWNORMAL);
+
+    // Разделяем программу и параметры: раньше вся строка уходила в ShellExecute как
+    // имя файла, и «PING.EXE 192.168.1.1» не запускалось.
+    std::wstring program, params;
+    SplitCommandLine(command, program, params);
+    if (program.empty()) return;
+
+    // Консольные программы и .bat/.cmd запускаем через «cmd /k», чтобы окно
+    // осталось с выводом (ping, git, robocopy). Графические — как обычные файлы.
+    const std::wstring resolved = ResolveProgram(program);
+    const bool batch = EndsWithNoCase(program, L".bat") || EndsWithNoCase(program, L".cmd");
+    if (batch || (!resolved.empty() && IsConsoleApp(resolved))) {
+        std::wstring cmdLine = L"cmd.exe /k " + command;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring dir = cwd;
+        if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
+                           dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            LogDebug(L"exec: консоль '" + command + L"'");
+            return;
+        }
+    }
+
+    HINSTANCE r = ShellExecuteW(hwnd_, L"open", program.c_str(),
+                                params.empty() ? nullptr : params.c_str(), cwd.c_str(), SW_SHOWNORMAL);
     if ((INT_PTR)r <= 32) ShowError(L"Не удалось выполнить:\n" + command);
 }
 
