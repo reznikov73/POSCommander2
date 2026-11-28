@@ -665,6 +665,9 @@ private:
     std::vector<std::wstring> suggestItems_;
     std::vector<std::wstring> suggestLabels_;
     bool ReadPromptToken(PromptTokenInfo& info);
+    // Поставить текст и каретку в строку. Фокус берём только если он не в строке;
+    // SetFocus для ComboBox выделяет весь текст, поэтому каретку ставим ПОСЛЕ фокуса.
+    void SetPromptText(const std::wstring& text, size_t caret, bool takeFocus);
     void EnsureSuggest();
     void ShowSuggestions(const std::vector<std::wstring>& labels,
                          const std::vector<std::wstring>& items, size_t start);
@@ -1540,12 +1543,20 @@ bool App::CompletePromptToken() {
 }
 
 void App::ApplyPromptCompletion(const std::wstring& text, size_t caret) {
-    SetWindowTextW(prompt_, text.c_str());
+    SetPromptText(text, caret, false);
+    completeShown_ = text;
+}
+
+void App::SetPromptText(const std::wstring& text, size_t caret, bool takeFocus) {
+    if (!prompt_) return;
     HWND field = GetWindow(prompt_, GW_CHILD);
     if (!field) field = prompt_;
+    HWND focus = GetFocus();
+    const bool inPrompt = focus && (focus == prompt_ || GetParent(focus) == prompt_);
+    SetWindowTextW(prompt_, text.c_str());
+    // SetFocus на ComboBox выделяет всё содержимое — поэтому каретка ставится после него.
+    if (takeFocus && !inPrompt) SetFocus(prompt_);
     SendMessageW(field, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
-    completeShown_ = text;
-    SetFocus(prompt_);
 }
 
 // ---------- этап 2: список совпадений под строкой ----------
@@ -1760,10 +1771,8 @@ void App::AcceptSuggestion(int index) {
     const std::wstring next = text.substr(0, std::min(from, text.size())) + ins + text.substr(caret);
 
     HideSuggestions();
-    SetWindowTextW(prompt_, next.c_str());
     const size_t pos = std::min(from, text.size()) + ins.size();
-    SendMessageW(field, EM_SETSEL, (WPARAM)pos, (LPARAM)pos);
-    SetFocus(prompt_);
+    SetPromptText(next, pos, false);
 }
 
 void App::AcceptCurrentSuggestion() {
@@ -4078,20 +4087,18 @@ bool App::PreTranslate(const MSG& msg) {
                 if (!history_.empty()) {
                     if (histPos_ < 0) histPos_ = (int)history_.size() - 1;
                     else if (histPos_ > 0) histPos_--;
-                    SetWindowTextW(prompt_, history_[histPos_].c_str());
-                    SendMessageW(prompt_, CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));
+                    SetPromptText(history_[histPos_], history_[histPos_].size(), false);
                 }
                 return true;
             case VK_DOWN:                      // история: вперёд, дальше — пустая строка
                 if (!history_.empty() && histPos_ >= 0) {
                     if (histPos_ + 1 < (int)history_.size()) {
                         histPos_++;
-                        SetWindowTextW(prompt_, history_[histPos_].c_str());
+                        SetPromptText(history_[histPos_], history_[histPos_].size(), false);
                     } else {
                         histPos_ = -1;
-                        SetWindowTextW(prompt_, L"");
+                        SetPromptText(L"", 0, false);
                     }
-                    SendMessageW(prompt_, CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));
                 }
                 return true;
             case VK_RETURN:
@@ -4216,11 +4223,7 @@ bool App::PreTranslate(const MSG& msg) {
                 case 'R': {                 // Ctrl+R — поиск по истории команд
                     std::wstring chosen;
                     if (CommandHistorySearch(hwnd_, history_, chosen)) {
-                        SetWindowTextW(prompt_, chosen.c_str());
-                        HWND field = GetWindow(prompt_, GW_CHILD);
-                        SendMessageW(field ? field : prompt_, EM_SETSEL, (WPARAM)chosen.size(),
-                                     (LPARAM)chosen.size());
-                        SetFocus(prompt_);
+                        SetPromptText(chosen, chosen.size(), true);
                     }
                     return true;
                 }
@@ -4267,16 +4270,16 @@ bool App::PreTranslate(const MSG& msg) {
                 if (history_.empty()) return true;
                 if (histPos_ < 0) histPos_ = (int)history_.size() - 1;
                 else if (histPos_ > 0) --histPos_;
-                SetWindowTextW(prompt_, history_[histPos_].c_str());
-                SetFocus(prompt_);
+                SetPromptText(history_[histPos_], history_[histPos_].size(), true);
                 return true;
             }
             case VK_DOWN:               // Ctrl+↓ — в строку с последней командой
                 if (!history_.empty()) {
                     histPos_ = (int)history_.size() - 1;
-                    SetWindowTextW(prompt_, history_[histPos_].c_str());
+                    SetPromptText(history_[histPos_], history_[histPos_].size(), true);
+                } else {
+                    SetFocus(prompt_);
                 }
-                SetFocus(prompt_);
                 return true;
             case 'B':                   // Ctrl+B — ветка (плоский список поддерева)
                 Dispatch(IDM_BRANCH);
