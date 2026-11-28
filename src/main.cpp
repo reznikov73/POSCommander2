@@ -76,6 +76,7 @@ enum : int {
     IDM_DETAIL = 217,        // Ctrl+F2 — подробный вид
     IDM_SORT_NONE = 218,     // Ctrl+F7 — без сортировки
     IDM_HELP = 219,          // F1 — справочник клавиш
+    IDM_PALETTE = 220,       // Ctrl+Shift+P — палитра команд
     IDM_NET_BROWSE = 193,
     IDM_NET_MAP = 194,
     IDM_NET_UNMAP = 195,
@@ -623,6 +624,7 @@ private:
     void ShowBookmarksMenu();
     void ShowCommandHistory();   // Alt+F8
     void ShowTabList();          // Ctrl+Shift+A
+    void ShowPalette();          // Ctrl+Shift+P — палитра команд
     void RunCommandLine();
     // Переход в недавний каталог по фрагменту пути (команда «z»/«j»).
     std::wstring FindRecentDir(const std::wstring& fragment) const;
@@ -979,6 +981,7 @@ void App::BuildMenu() {
     AppendMenuW(tools, MF_STRING, IDM_DIFF, L"Сравнить &файлы…");
     AppendMenuW(tools, MF_STRING, IDM_BATCH_RENAME, L"&Пакетное переименование…\tCtrl+M");
     AppendMenuW(tools, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(tools, MF_STRING, IDM_PALETTE, L"&Команды…\tCtrl+Shift+P");
     AppendMenuW(tools, MF_STRING, IDM_SWAP, L"С&менить панели\tCtrl+U");
     AppendMenuW(menu_, MF_POPUP, (UINT_PTR)tools, L"&Инструменты");
 
@@ -4115,6 +4118,9 @@ void App::Dispatch(int id) {
         case IDM_HELP:
             ShowHotkeysHelp(hwnd_);
             break;
+        case IDM_PALETTE:
+            ShowPalette();
+            break;
         case IDM_ABOUT:
             ShowAbout(hwnd_);
             break;
@@ -4133,6 +4139,12 @@ void App::Dispatch(int id) {
 
 // ---------- клавиатура ----------
 
+// Палитра команд: Ctrl+Shift+P или «Инструменты → Команды…».
+void App::ShowPalette() {
+    int command = 0;
+    if (CommandPalette(hwnd_, PaletteCommands(), command)) Dispatch(command);
+}
+
 bool App::PreTranslate(const MSG& msg) {
     // Держим Shift по сообщениям окна: GetKeyState в редких случаях не видит
     // модификатор к моменту прихода стрелки (например, при синтетическом вводе).
@@ -4140,6 +4152,17 @@ bool App::PreTranslate(const MSG& msg) {
         if (msg.wParam == VK_SHIFT || msg.wParam == VK_LSHIFT || msg.wParam == VK_RSHIFT) shiftHeld_ = true;
     } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
         if (msg.wParam == VK_SHIFT || msg.wParam == VK_LSHIFT || msg.wParam == VK_RSHIFT) shiftHeld_ = false;
+    }
+
+    // Ctrl+Shift+P — палитра команд. Обрабатываем до проверки фокуса: палитра
+    // должна работать и когда фокус в просмотрщике F3 или в справочнике F1.
+    if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+        const bool ctrlNow = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shiftNow = (GetKeyState(VK_SHIFT) & 0x8000) != 0 || shiftHeld_;
+        if (ctrlNow && shiftNow && msg.wParam == 'P') {
+            ShowPalette();
+            return true;
+        }
     }
 
     // Немодальные окна (просмотрщик F3, справочник F1) обрабатывают клавиши сами.
@@ -4475,12 +4498,6 @@ bool App::PreTranslate(const MSG& msg) {
                 default:
                     break;
             }
-        }
-        // Ctrl+Shift+P — палитра команд: поиск по действиям приложения.
-        if (shift && msg.wParam == 'P') {
-            int paletteCmd = 0;
-            if (CommandPalette(hwnd_, PaletteCommands(), paletteCmd)) Dispatch(paletteCmd);
-            return true;
         }
         switch (msg.wParam) {
             case 'A':
