@@ -3745,6 +3745,24 @@ bool App::PreTranslate(const MSG& msg) {
 
     // Ctrl-комбинации обрабатываем до обычных клавиш: Ctrl+F8 не должен стать F8-удалением.
     if (ctrl) {
+        // В командной строке эти сочетания — про текст, а не про панель:
+        // Ctrl+A — выделить всё, Ctrl+Z — отменить правку (раньше A отмечала все файлы,
+        // а Z отменял переименования).
+        if (inPrompt) {
+            switch (msg.wParam) {
+                case 'A': {
+                    // CB_SETEDITSEL на этом ComboBox каретку не двигает — EM_SETSEL в само поле.
+                    HWND field = GetWindow(prompt_, GW_CHILD);
+                    SendMessageW(field ? field : prompt_, EM_SETSEL, 0, -1);
+                    return true;
+                }
+                case 'Z':
+                    SendMessageW(GetWindow(prompt_, GW_CHILD), EM_UNDO, 0, 0);
+                    return true;
+                default:
+                    break;
+            }
+        }
         switch (msg.wParam) {
             case 'A':
                 if (shift) {            // Ctrl+Shift+A — список вкладок
@@ -3930,7 +3948,10 @@ bool App::PreTranslate(const MSG& msg) {
             quickFilterLatin_.clear();
             return true;
         case VK_DELETE:
-            if (!inPrompt && !inList) break;
+            // В списке файлов Del удаляет файл, а в командной строке и прочих полях ввода —
+            // только символ под курсором. Раньше условие было обратным (!inPrompt),
+            // и Del из строки запускал удаление файла активной панели.
+            if (!inList) break;
             Dispatch(shift ? IDM_DELETE_PERM : IDM_DELETE);   // Shift+Del — мимо корзины
             return true;
         default:
