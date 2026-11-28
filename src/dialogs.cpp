@@ -1721,8 +1721,33 @@ void HistFill(HWND dlg, HistCtx* ctx) {
     SetDlgItemTextW(dlg, kIdHistHint, hint.c_str());
 }
 
-void HistAccept(HWND dlg, HistCtx* ctx) {
-    if (!ctx) return;
+// Стрелки в поле фильтра сразу листают список: не надо Tab-ом уходить в него.
+// Ввод при этом остаётся в поле — можно продолжать печатать фильтр.
+LRESULT CALLBACK HistFilterProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                UINT_PTR id, DWORD_PTR ref) {
+    if (msg == WM_KEYDOWN) {
+        const bool down = (wParam == VK_DOWN || wParam == VK_NEXT);
+        const bool up = (wParam == VK_UP || wParam == VK_PRIOR);
+        if (down || up) {
+            HWND list = GetDlgItem(GetParent(hwnd), kIdHistList);
+            if (list) {
+                const int count = (int)SendMessageW(list, LB_GETCOUNT, 0, 0);
+                if (count > 0) {
+                    int sel = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
+                    if (sel < 0) sel = 0;
+                    sel += (wParam == VK_PRIOR || wParam == VK_NEXT) ? (down ? 10 : -10) : (down ? 1 : -1);
+                    if (sel < 0) sel = 0;
+                    if (sel >= count) sel = count - 1;
+                    SendMessageW(list, LB_SETCURSEL, sel, 0);
+                }
+            }
+            return 0;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+void HistAccept(HWND dlg, HistCtx* ctx) {    if (!ctx) return;
     HWND list = GetDlgItem(dlg, kIdHistList);
     const int sel = list ? (int)SendMessageW(list, LB_GETCURSEL, 0, 0) : -1;
     if (sel < 0) return;
@@ -1740,6 +1765,7 @@ INT_PTR CALLBACK HistSearchProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam
             SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
             SetWindowTextW(dlg, L"История команд");
             SetFocus(GetDlgItem(dlg, kIdHistFilter));
+            SetWindowSubclass(GetDlgItem(dlg, kIdHistFilter), HistFilterProc, 1, 0);
             HistFill(dlg, ctx);
             return FALSE;
         case WM_COMMAND: {
