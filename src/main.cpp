@@ -1339,8 +1339,12 @@ void App::AppendToPrompt(const std::wstring& text, bool quoted) {
     line += add;
     LogDebug(L"prompt: +'" + add + L"'");
     SetWindowTextW(prompt_, line.c_str());
-    SendMessageW(prompt_, CB_SETEDITSEL, 0, MAKELPARAM(line.size(), line.size()));
-    SetFocus(prompt_);
+    // Каретка — в конец строки, но фокус остаётся в панели: в TC Ctrl+Enter не переводит
+    // фокус в командную строку. Иначе нельзя добавить несколько имён подряд, стрелки
+    // двигают каретку вместо курсора панели, а набранные буквы уходят в строку
+    // вместо быстрого поиска. CB_SETEDITSEL каретку не двигает — EM_SETSEL в поле.
+    HWND field = GetWindow(prompt_, GW_CHILD);
+    SendMessageW(field ? field : prompt_, EM_SETSEL, (WPARAM)line.size(), (LPARAM)line.size());
 }
 
 // Ctrl+Enter: элемент открывается в новой вкладке, текущая остаётся на месте.
