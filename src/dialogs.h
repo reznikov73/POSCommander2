@@ -54,13 +54,19 @@ bool MarkdownTableRtfSelfTest(std::wstring& detail);
 // вставить выбранную строку. Возвращает false при отмене.
 bool CommandHistorySearch(HWND owner, const std::vector<std::wstring>& history, std::wstring& chosen);
 
-// Палитра команд (Ctrl+Shift+P): поиск по действиям приложения.
+// Палитра команд (Ctrl+P): действия приложения, его история команд и программы из PATH.
 struct PaletteEntry {
-    int command = 0;
-    std::wstring title;
-    std::wstring keys;
+    int command = 0;          // >0 — команда приложения (IDM_*)
+    std::wstring title;       // что показываем
+    std::wstring keys;        // подпись справа (клавиши / источник)
+    std::wstring run;         // не пусто — выполнить как команду (PATH, история)
+
+    PaletteEntry() = default;
+    PaletteEntry(int cmd, std::wstring name, std::wstring hint)
+        : command(cmd), title(std::move(name)), keys(std::move(hint)) {}
 };
-bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& command);
+// Возвращает индекс выбранного элемента в items.
+bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& index);
 
 // «О программе»: версия, разработчик и контакты (ссылки кликабельны).
 void ShowAbout(HWND owner);

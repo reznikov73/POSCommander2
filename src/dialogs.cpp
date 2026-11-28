@@ -1861,7 +1861,7 @@ void PaletteAccept(HWND dlg, PaletteCtx* ctx) {
     HWND list = GetDlgItem(dlg, kIdPalList);
     const int sel = list ? (int)SendMessageW(list, LB_GETCURSEL, 0, 0) : -1;
     if (sel < 0 || sel >= (int)ctx->shown.size()) return;
-    ctx->chosen = (*ctx->items)[ctx->shown[sel]].command;
+    ctx->chosen = ctx->shown[sel];   // индекс в исходном списке
     EndDialog(dlg, 1);
 }
 
@@ -1928,7 +1928,7 @@ INT_PTR CALLBACK PaletteProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     return FALSE;
 }
 
-bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& command) {
+bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& index) {
     if (items.empty()) return false;
 
     DlgBuilder builder(L"Команды", 360, 250);
@@ -1947,8 +1947,8 @@ bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& com
     PaletteCtx ctx;
     ctx.items = &items;
     if (DialogBoxIndirectParamW(g_inst, builder.Get(), owner, PaletteProc, (LPARAM)&ctx) != 1) return false;
-    if (ctx.chosen <= 0) return false;
-    command = ctx.chosen;
+    if (ctx.chosen < 0) return false;
+    index = ctx.chosen;
     return true;
 }
 

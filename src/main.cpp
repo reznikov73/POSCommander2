@@ -626,6 +626,8 @@ private:
     void ShowTabList();          // Ctrl+Shift+A
     void ShowPalette();          // Ctrl+Shift+P — палитра команд
     void RunCommandLine();
+    // Исполнение команды (строка и палитра используют одно и то же).
+    void ExecuteCommand(const std::wstring& command);
     // Переход в недавний каталог по фрагменту пути (команда «z»/«j»).
     std::wstring FindRecentDir(const std::wstring& fragment) const;
     void SaveState();
@@ -3121,7 +3123,14 @@ void App::SaveState() {
 void App::RunCommandLine() {
     wchar_t buf[4096]{};
     GetWindowTextW(prompt_, buf, 4096);
-    std::wstring command = Trim(buf);
+    const std::wstring command = Trim(buf);
+    if (command.empty()) return;
+    SetWindowTextW(prompt_, L"");
+    ExecuteCommand(command);
+}
+
+// Выполнение команды: и из строки, и из палитры (там же история и PATH).
+void App::ExecuteCommand(const std::wstring& command) {
     if (command.empty()) return;
 
     // История командной строки: до 64 строк, без повтора подряд, как в TC.
@@ -3132,7 +3141,6 @@ void App::RunCommandLine() {
         GetSettings().commandHistory = history_;
     }
     histPos_ = -1;
-    SetWindowTextW(prompt_, L"");
 
     std::wstring lower = Lower(command);
     if (lower.rfind(L"cd ", 0) == 0 || lower.rfind(L"cd\\", 0) == 0) {
@@ -4139,10 +4147,42 @@ void App::Dispatch(int id) {
 
 // ---------- клавиатура ----------
 
-// Палитра команд: Ctrl+Shift+P или «Инструменты → Команды…».
+// Палитра команд: Ctrl+P или «Инструменты → Команды…».
+// Показывает и действия программы, и системные команды из PATH, и историю строки.
 void App::ShowPalette() {
-    int command = 0;
-    if (CommandPalette(hwnd_, PaletteCommands(), command)) Dispatch(command);
+    std::vector<PaletteEntry> items = PaletteCommands();
+
+    // История командной строки — сверху вниз, свежие первыми.
+    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+        if (it->empty()) continue;
+        PaletteEntry entry;
+        entry.command = -1;
+        entry.title = *it;
+        entry.keys = L"история";
+        entry.run = *it;
+        items.push_back(entry);
+    }
+
+    // Программы из PATH — чтобы из палитры можно было запустить любую.
+    for (const auto& exe : PathExecutables()) {
+        PaletteEntry entry;
+        entry.command = -1;
+        entry.title = exe;
+        entry.keys = L"программа";
+        entry.run = exe;
+        items.push_back(entry);
+    }
+
+    int index = -1;
+    if (!CommandPalette(hwnd_, items, index)) return;
+    if (index < 0 || index >= (int)items.size()) return;
+    const PaletteEntry& chosen = items[index];
+    if (!chosen.run.empty()) {
+        LogDebug(L"palette: запуск команды '" + chosen.run + L"'");
+        ExecuteCommand(chosen.run);
+    } else if (chosen.command > 0) {
+        Dispatch(chosen.command);
+    }
 }
 
 bool App::PreTranslate(const MSG& msg) {
