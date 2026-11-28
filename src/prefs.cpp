@@ -15,12 +15,14 @@ const int kFontId = 800;
 const int kHiddenId = 801;
 const int kSyntaxId = 802;
 const int kResetId = 803;
+const int kPromptLangId = 804;
 
 struct PrefsState {
     HWND hwnd = nullptr;
     HWND fontBox = nullptr;
     HWND hidden = nullptr;
     HWND syntax = nullptr;
+    HWND promptLang = nullptr;
     HWND hint = nullptr;
     bool done = false;
     bool ok = false;
@@ -40,7 +42,8 @@ void Layout(HWND hwnd) {
 
     MoveWindow(g_prefs.hidden, pad, pad + rowH + 16, rc.right - 2 * pad, 20, TRUE);
     MoveWindow(g_prefs.syntax, pad, pad + rowH + 44, rc.right - 2 * pad, 20, TRUE);
-    MoveWindow(g_prefs.hint, pad, pad + rowH + 78, rc.right - 2 * pad, 34, TRUE);
+    MoveWindow(g_prefs.promptLang, pad, pad + rowH + 72, rc.right - 2 * pad, 20, TRUE);
+    MoveWindow(g_prefs.hint, pad, pad + rowH + 106, rc.right - 2 * pad, 34, TRUE);
 
     MoveWindow(GetDlgItem(hwnd, kResetId), pad, rc.bottom - pad - 28, 260, 28, TRUE);
     MoveWindow(GetDlgItem(hwnd, IDOK), rc.right - pad - 110, rc.bottom - pad - 28, 110, 28, TRUE);
@@ -70,6 +73,10 @@ LRESULT CALLBACK PrefsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_prefs.syntax = CreateWindowExW(0, L"BUTTON", L"Подсветка синтаксиса в просмотрщике",
                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 10, 10, hwnd,
                                              (HMENU)kSyntaxId, nullptr, nullptr);
+            g_prefs.promptLang = CreateWindowExW(0, L"BUTTON",
+                                                L"Переключать раскладку на английскую при входе в командную строку",
+                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 10, 10,
+                                                hwnd, (HMENU)kPromptLangId, nullptr, nullptr);
             g_prefs.hint = CreateWindowExW(0, L"STATIC",
                                            L"Подсветку можно временно выключить в просмотрщике клавишей C.",
                                            WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 10, 10, hwnd, (HMENU)811, nullptr,
@@ -82,8 +89,9 @@ LRESULT CALLBACK PrefsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             CreateWindowExW(0, L"BUTTON", L"Отмена", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10,
                             hwnd, (HMENU)IDCANCEL, nullptr, nullptr);
 
-            for (HWND h : {label, g_prefs.fontBox, g_prefs.hidden, g_prefs.syntax, g_prefs.hint,
-                           GetDlgItem(hwnd, kResetId), GetDlgItem(hwnd, IDOK), GetDlgItem(hwnd, IDCANCEL)}) {
+            for (HWND h : {label, g_prefs.fontBox, g_prefs.hidden, g_prefs.syntax, g_prefs.promptLang,
+                           g_prefs.hint, GetDlgItem(hwnd, kResetId), GetDlgItem(hwnd, IDOK),
+                           GetDlgItem(hwnd, IDCANCEL)}) {
                 SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
             }
 
@@ -93,6 +101,7 @@ LRESULT CALLBACK PrefsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_prefs.fontBox, CB_SETCURSEL, index >= 0 && index <= 6 ? index : 1, 0);
             SendMessageW(g_prefs.hidden, BM_SETCHECK, st.showHidden ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(g_prefs.syntax, BM_SETCHECK, st.syntaxHighlight ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(g_prefs.promptLang, BM_SETCHECK, st.promptEnglishLayout ? BST_CHECKED : BST_UNCHECKED, 0);
 
             Layout(hwnd);
             return 0;
@@ -156,7 +165,7 @@ bool ShowPreferences(HWND owner) {
 
     RECT orc{};
     GetWindowRect(owner, &orc);
-    const int w = 560, h = 300;
+    const int w = 560, h = 330;
     const int x = orc.left + ((orc.right - orc.left) - w) / 2;
     const int y = orc.top + ((orc.bottom - orc.top) - h) / 2;
 
@@ -180,11 +189,13 @@ bool ShowPreferences(HWND owner) {
     int fontPt = 9;
     bool hidden = true;
     bool syntax = true;
+    bool promptLang = true;
     if (g_prefs.ok) {
         const int sel = (int)SendMessageW(g_prefs.fontBox, CB_GETCURSEL, 0, 0);
         fontPt = 8 + (sel >= 0 && sel <= 6 ? sel : 1);
         hidden = SendMessageW(g_prefs.hidden, BM_GETCHECK, 0, 0) == BST_CHECKED;
         syntax = SendMessageW(g_prefs.syntax, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        promptLang = SendMessageW(g_prefs.promptLang, BM_GETCHECK, 0, 0) == BST_CHECKED;
     }
 
     DestroyWindow(hwnd);
@@ -197,6 +208,7 @@ bool ShowPreferences(HWND owner) {
     st.uiFontPt = fontPt;
     st.showHidden = hidden;
     st.syntaxHighlight = syntax;
+    st.promptEnglishLayout = promptLang;
     SaveSettings();
     return true;
 }

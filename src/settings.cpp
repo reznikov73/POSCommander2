@@ -209,6 +209,7 @@ void LoadSettings() {
 
     s.maskHistory = ReadTabs(L"Panels", L"Mask");
     s.commandHistory = ReadTabs(L"CommandLine", L"Hist");
+    s.promptEnglishLayout = ReadInt(L"CommandLine", L"EnglishLayout", 1) != 0;
     s.leftMask = ReadStr(L"Left", L"Mask", L"*.*");
     s.rightMask = ReadStr(L"Right", L"Mask", L"*.*");
 
@@ -286,6 +287,7 @@ void SaveSettings() {
 
     WriteTabs(L"Panels", L"Mask", s.maskHistory);
     WriteTabs(L"CommandLine", L"Hist", s.commandHistory);
+    WriteInt(L"CommandLine", L"EnglishLayout", s.promptEnglishLayout ? 1 : 0);
     WriteStr(L"Left", L"Mask", s.leftMask);
     WriteStr(L"Right", L"Mask", s.rightMask);
 

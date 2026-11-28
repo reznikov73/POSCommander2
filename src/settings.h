@@ -32,6 +32,7 @@ struct Settings {
     std::vector<std::wstring> maskHistory;                   // последние маски файлов (общие, до 8)
     std::wstring leftMask = L"*.*", rightMask = L"*.*";      // текущие маски панелей
     std::vector<std::wstring> commandHistory;                // история командной строки (до 64)
+    bool promptEnglishLayout = true;                         // вход в строку из панелей — английская раскладка
 
     // Сохранённые FTP-профили (пароль в памяти, в INI — обфусцированный).
     std::vector<FtpSite> ftpSites;

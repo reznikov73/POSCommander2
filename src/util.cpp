@@ -27,6 +27,14 @@ std::wstring Upper(std::wstring text) {
     return text;
 }
 
+// Ровно один случай: включено, вход в строку снаружи (не работа со строкой),
+// и язык сейчас не английский. Настройка выключена — не трогаем раскладку вообще.
+bool ShouldSwitchPromptToEnglish(bool enabled, bool promptHadFocus, LANGID current) {
+    if (!enabled) return false;
+    if (promptHadFocus) return false;
+    return current != 0x0409;   // 0x0409 — английский (США)
+}
+
 static bool SameNoCase(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_EQUAL;
 }

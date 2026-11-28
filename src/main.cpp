@@ -657,6 +657,9 @@ private:
     HMENU menu_ = nullptr;
     HWND label_ = nullptr;
     HWND prompt_ = nullptr;
+    // Раскладка при входе в строку: панели → строка = английская, внутри строки — не трогаем.
+    bool promptHadFocus_ = false;      // фокус уже был в строке
+    void PromptFocusGained();
     // Автодополнение командной строки (Tab): состояние листания совпадений.
     bool CompletePromptToken();
     void ApplyPromptCompletion(const std::wstring& text, size_t caret);
@@ -1729,6 +1732,31 @@ void App::SetPromptText(const std::wstring& text, size_t caret, bool takeFocus) 
     // SetFocus на ComboBox выделяет всё содержимое — поэтому каретка ставится после него.
     if (takeFocus && !inPrompt) SetFocus(prompt_);
     SendMessageW(field, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
+}
+
+// ---------- раскладка при входе в командную строку ----------
+
+// Перевести раскладку текущего потока на английскую. false — уже английская или
+// в системе нет такой раскладки (тогда молчим, а не выдумываем ошибку).
+static bool ActivateEnglishLayout() {
+    if (LOWORD(GetKeyboardLayout(GetCurrentThreadId())) == 0x0409) return false;
+    // KLF_ACTIVATE загружает английскую, если её не было; уже загруженную активируем сами —
+    // KLF_ACTIVATE не переключает на раскладку, которая уже загружена.
+    const HKL en = LoadKeyboardLayoutW(L"00000409", KLF_ACTIVATE);
+    if (!en || LOWORD(en) != 0x0409) return false;
+    ActivateKeyboardLayout(en, 0);
+    return true;
+}
+
+// Вызывается, когда фокус пришёл в строку (CBN_SETFOCUS). Переключаем раскладку только
+// при входе из панелей: если фокус уже был в строке — это работа со строкой (стрелки по
+// подсказкам, Ctrl+R, возврат из диалога), и трогать язык ввода нельзя.
+void App::PromptFocusGained() {
+    const bool wasInPrompt = promptHadFocus_;
+    promptHadFocus_ = true;
+    const LANGID current = (LANGID)LOWORD(GetKeyboardLayout(GetCurrentThreadId()));
+    if (!ShouldSwitchPromptToEnglish(GetSettings().promptEnglishLayout, wasInPrompt, current)) return;
+    if (ActivateEnglishLayout()) LogDebug(L"раскладка: вход в строку → английский");
 }
 
 // ---------- этап 2: список совпадений под строкой ----------
@@ -4988,6 +5016,12 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if ((int)wParam != activeSide_) SetActivePanel((int)wParam);
             return 0;
 
+        case WM_APP + 306:
+            // Фокус ушёл в панель: следующий вход в строку — снова «снаружи», значит
+            // раскладку туда переключить можно (см. PromptFocusGained).
+            promptHadFocus_ = false;
+            return 0;
+
         case WM_APP + 305: {
             // Начать inline-переименование после завершения Dispatch (иначе
             // возврат фокуса в список закроет EDIT).
@@ -5119,11 +5153,17 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (id == ID_PROMPT) {
+                // Вход в строку: пришли из панелей — раскладка английская (не при работе со строкой).
+                if (HIWORD(wParam) == CBN_SETFOCUS) {
+                    PromptFocusGained();
+                    return 0;
+                }
                 // Набор в строке — обновляем список подсказок под ней.
                 if (HIWORD(wParam) == CBN_EDITCHANGE) {
                     UpdateSuggestions();
                     return 0;
-                }                if (HIWORD(wParam) == CBN_KILLFOCUS) {
+                }
+                if (HIWORD(wParam) == CBN_KILLFOCUS) {
                     HideSuggestions();   // ушли из строки — список больше не нужен
                     return 0;
                 }

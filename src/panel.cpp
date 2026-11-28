@@ -3421,8 +3421,11 @@ LRESULT CALLBACK Panel::ListProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     // Фокус пришёл списку неактивной панели (клик мышью) — активируем её,
     // как в TC. Активацию согласовываем через главное окно (WM_APP+303),
     // чтобы снялась активность другой панели.
-    if (self && msg == WM_SETFOCUS && !self->active_) {
-        PostMessageW(GetParent(self->hwnd_), WM_APP + 303, (WPARAM)self->side_, 0);
+    if (self && msg == WM_SETFOCUS) {
+        // Фокус ушёл из командной строки в панель: главное окно по этой метке
+        // (WM_APP+306) снова переключит раскладку на английскую при входе в строку.
+        PostMessageW(GetParent(self->hwnd_), WM_APP + 306, 0, 0);
+        if (!self->active_) PostMessageW(GetParent(self->hwnd_), WM_APP + 303, (WPARAM)self->side_, 0);
     }
     // Рамка курсора неактивной панели: рисуем ПОСЛЕ штатной отрисовки списка,
     // не полагаясь на стадии custom draw (основной путь — PaintCursorOverlay).
@@ -3442,8 +3445,11 @@ LRESULT CALLBACK Panel::PathEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             // Важно: не возвращаем 0, иначе поле не получит фокус по-настоящему и не покажет каретку.
             // Активацию панели делаем через главное окно (WM_APP+303): прямой SetActive(true)
             // оставлял бы вторую панель тоже «активной» (заголовок и курсор).
-            if (self && !self->active_) {
-                PostMessageW(GetParent(self->hwnd_), WM_APP + 303, (WPARAM)self->side_, 0);
+            if (self) {
+                PostMessageW(GetParent(self->hwnd_), WM_APP + 306, 0, 0);   // фокус в панели, не в строке
+                if (!self->active_) {
+                    PostMessageW(GetParent(self->hwnd_), WM_APP + 303, (WPARAM)self->side_, 0);
+                }
             }
             break;
 

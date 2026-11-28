@@ -72,6 +72,11 @@ std::wstring FmtNum(ULONGLONG value);
 std::wstring FmtDate(const FILETIME& ft);
 std::wstring ErrText(DWORD error);
 std::wstring Trim(const std::wstring& text);
+
+// Раскладка командной строки: переключать ли её на английскую.
+// enabled — настройка «Параметры»; promptHadFocus — фокус уже был в строке, то есть
+// это работа со строкой, а не вход в неё из панелей; current — текущий язык ввода.
+bool ShouldSwitchPromptToEnglish(bool enabled, bool promptHadFocus, LANGID current);
 std::wstring Lower(std::wstring text);
 std::wstring Upper(std::wstring text);
 

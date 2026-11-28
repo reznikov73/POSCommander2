@@ -348,6 +348,15 @@ int RunSelfTest() {
                   L"неизвестная переменная остаётся текстом пути", unknown);
     }
 
+    // --- раскладка командной строки: переключаем только на входе из панелей ---
+    {
+        const LANGID ru = 0x0419, en = 0x0409;
+        rep.Check(ShouldSwitchPromptToEnglish(true, false, ru), L"Раскладка: вход в строку из панелей — английская");
+        rep.Check(!ShouldSwitchPromptToEnglish(true, true, ru), L"Раскладка: работа со строкой не переключает");
+        rep.Check(!ShouldSwitchPromptToEnglish(true, false, en), L"Раскладка: уже английская — не дёргаем");
+        rep.Check(!ShouldSwitchPromptToEnglish(false, false, ru), L"Раскладка: выключено в настройках");
+    }
+
     // Чтение общего ресурса, если он доступен на этой машине.
     wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1]{};
     DWORD computerLen = MAX_COMPUTERNAME_LENGTH + 1;
