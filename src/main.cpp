@@ -3183,6 +3183,38 @@ static bool IsConsoleApp(const std::wstring& path) {
     return console;
 }
 
+// Встроенные команды cmd.exe: своих .exe у них нет, поэтому в PATH их не найти.
+struct CmdBuiltin {
+    const wchar_t* name;
+    const wchar_t* note;
+};
+
+static const CmdBuiltin kCmdBuiltins[] = {
+    {L"dir", L"список файлов"},      {L"copy", L"копировать файлы"},
+    {L"move", L"переместить"},      {L"del", L"удалить файлы"},
+    {L"ren", L"переименовать"},      {L"md", L"создать каталог"},
+    {L"rd", L"удалить каталог"},     {L"type", L"показать файл"},
+    {L"echo", L"вывести текст"},     {L"tree", L"дерево каталогов"},
+    {L"more", L"постраничный вывод"}, {L"set", L"переменные среды"},
+    {L"start", L"запустить программу"}, {L"title", L"заголовок окна"},
+    {L"cls", L"очистить экран"},     {L"ver", L"версия Windows"},
+    {L"vol", L"метка тома"},         {L"date", L"дата"},
+    {L"time", L"время"},             {L"where", L"где лежит программа"},
+    {L"pushd", L"запомнить каталог"},  {L"popd", L"вернуться в каталог"},
+    {L"assoc", L"сопоставления расширений"}, {L"pause", L"пауза"},
+    {L"exit", L"закрыть окно"},
+};
+
+// Имя — встроенная команда cmd (без пути)?
+static bool IsCmdBuiltin(const std::wstring& program) {
+    if (program.empty() || program.find_first_of(L"\\/") != std::wstring::npos) return false;
+    const std::wstring low = Lower(program);
+    for (const auto& builtin : kCmdBuiltins) {
+        if (low == builtin.name) return true;
+    }
+    return false;
+}
+
 void App::RunCommandLine() {
     wchar_t buf[4096]{};
     GetWindowTextW(prompt_, buf, 4096);
@@ -3242,7 +3274,8 @@ void App::ExecuteCommand(const std::wstring& command) {
     // осталось с выводом (ping, git, robocopy). Графические — как обычные файлы.
     const std::wstring resolved = ResolveProgram(program);
     const bool batch = EndsWithNoCase(program, L".bat") || EndsWithNoCase(program, L".cmd");
-    if (batch || (!resolved.empty() && IsConsoleApp(resolved))) {
+    const bool builtin = resolved.empty() && IsCmdBuiltin(program);
+    if (batch || builtin || (!resolved.empty() && IsConsoleApp(resolved))) {
         std::wstring cmdLine = L"cmd.exe /k " + command;
         STARTUPINFOW si{};
         si.cb = sizeof(si);
@@ -4253,6 +4286,34 @@ void App::ShowPalette() {
         items.push_back(entry);
     }
 
+    // Наши команды строки: cd и z — не программы, а навигация панели.
+    {
+        PaletteEntry entry;
+        entry.command = -1;
+        entry.title = L"cd — перейти в каталог";
+        entry.keys = L"в строку: cd <путь>";
+        entry.insert = L"cd ";
+        items.push_back(entry);
+    }
+    {
+        PaletteEntry entry;
+        entry.command = -1;
+        entry.title = L"z — недавний каталог по фрагменту пути";
+        entry.keys = L"в строку: z <фрагмент>";
+        entry.insert = L"z ";
+        items.push_back(entry);
+    }
+
+    // Встроенные команды cmd: своих .exe нет, в PATH их не найти — добавляем явно.
+    for (const auto& builtin : kCmdBuiltins) {
+        PaletteEntry entry;
+        entry.command = -1;
+        entry.title = builtin.name;
+        entry.keys = std::wstring(L"cmd — ") + builtin.note;
+        entry.run = builtin.name;
+        items.push_back(entry);
+    }
+
     // Программы из PATH — чтобы из палитры можно было запустить любую.
     for (const auto& exe : PathExecutables()) {
         PaletteEntry entry;
@@ -4267,7 +4328,9 @@ void App::ShowPalette() {
     if (!CommandPalette(hwnd_, items, index)) return;
     if (index < 0 || index >= (int)items.size()) return;
     const PaletteEntry& chosen = items[index];
-    if (!chosen.run.empty()) {
+    if (!chosen.insert.empty()) {
+        SetPromptText(chosen.insert, chosen.insert.size(), true);
+    } else if (!chosen.run.empty()) {
         LogDebug(L"palette: запуск команды '" + chosen.run + L"'");
         ExecuteCommand(chosen.run);
     } else if (chosen.command > 0) {

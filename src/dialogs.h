@@ -60,6 +60,7 @@ struct PaletteEntry {
     std::wstring title;       // что показываем
     std::wstring keys;        // подпись справа (клавиши / источник)
     std::wstring run;         // не пусто — выполнить как команду (PATH, история)
+    std::wstring insert;      // не пусто — вставить в командную строку (cd, z)
 
     PaletteEntry() = default;
     PaletteEntry(int cmd, std::wstring name, std::wstring hint)
