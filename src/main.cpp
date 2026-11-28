@@ -211,6 +211,17 @@ struct DropTargetInfo {
     bool folder = false;
 };
 
+// Текущий токен командной строки: что дополнять и от какого каталога.
+struct PromptTokenInfo {
+    std::wstring text;       // весь текст строки
+    size_t start = 0;        // начало токена
+    size_t caret = 0;        // позиция каретки
+    std::wstring dirPart;    // набранная часть каталога («sub\»)
+    std::wstring prefix;     // набранное имя
+    std::wstring base;       // каталог для перечисления
+    bool firstWord = false;  // токен — первое слово строки
+};
+
 
 // ---------- OLE drag & drop: источник CF_HDROP ----------
 
@@ -647,6 +658,22 @@ private:
     size_t completeLength_ = 0;        // его длина
     int completeIndex_ = 0;            // текущий вариант при листании
     std::vector<std::wstring> completeItems_;
+    // Подсказки под строкой (этап 2): список совпадений без похищения фокуса.
+    HWND suggest_ = nullptr;
+    bool suggestVisible_ = false;
+    size_t suggestStart_ = 0;
+    std::vector<std::wstring> suggestItems_;
+    std::vector<std::wstring> suggestLabels_;
+    bool ReadPromptToken(PromptTokenInfo& info);
+    void EnsureSuggest();
+    void ShowSuggestions(const std::vector<std::wstring>& labels,
+                         const std::vector<std::wstring>& items, size_t start);
+    void HideSuggestions();
+    void UpdateSuggestions();
+    void MoveSuggest(int delta);
+    void AcceptSuggestion(int index);
+    void AcceptCurrentSuggestion();
+    static LRESULT CALLBACK SuggestProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     HWND ver_ = nullptr;                // версия в правом верхнем углу, малозаметным шрифтом
     HFONT verFont_ = nullptr;           // мелкий шрифт для версии
     HWND term_ = nullptr;               // кнопка «Терминал» у командной строки
@@ -1519,6 +1546,236 @@ void App::ApplyPromptCompletion(const std::wstring& text, size_t caret) {
     SendMessageW(field, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
     completeShown_ = text;
     SetFocus(prompt_);
+}
+
+// ---------- этап 2: список совпадений под строкой ----------
+
+// 0 — нет совпадения; 1 — подпоследовательность; 2 — подстрока; 3 — префикс.
+static int MatchScore(const std::wstring& name, const std::wstring& needle) {
+    if (needle.empty()) return 3;
+    const std::wstring n = Lower(name);
+    const std::wstring m = Lower(needle);
+    if (n.rfind(m, 0) == 0) return 3;
+    if (n.find(m) != std::wstring::npos) return 2;
+    size_t i = 0;
+    for (wchar_t ch : n) {
+        if (i < m.size() && ch == m[i]) ++i;
+    }
+    return i == m.size() ? 1 : 0;
+}
+
+// Разбор текущего токена: и для Tab, и для списка подсказок.
+bool App::ReadPromptToken(PromptTokenInfo& info) {
+    Panel* panel = ActivePanel();
+    if (!prompt_ || !panel || panel->InFtp() || panel->InArchive()) return false;
+    HWND field = GetWindow(prompt_, GW_CHILD);
+    if (!field) field = prompt_;
+
+    wchar_t buf[4096]{};
+    GetWindowTextW(prompt_, buf, 4096);
+    info.text = buf;
+    const DWORD sel = (DWORD)SendMessageW(field, EM_GETSEL, 0, 0);
+    info.caret = (size_t)LOWORD(sel);
+    if (info.caret > info.text.size()) info.caret = info.text.size();
+
+    info.start = info.caret;
+    while (info.start > 0 && info.text[info.start - 1] != L' ' && info.text[info.start - 1] != L'\t') {
+        --info.start;
+    }
+
+    const std::wstring token = info.text.substr(info.start, info.caret - info.start);
+    const bool quoted = !token.empty() && token.front() == L'"';
+    const std::wstring body = quoted ? token.substr(1) : token;
+    const size_t slash = body.find_last_of(L"\\/");
+    info.dirPart = (slash == std::wstring::npos) ? L"" : body.substr(0, slash + 1);
+    info.prefix = (slash == std::wstring::npos) ? body : body.substr(slash + 1);
+
+    info.base = panel->Path();
+    if (!info.dirPart.empty()) {
+        std::wstring dir = info.dirPart;
+        wchar_t expanded[32768]{};
+        if (ExpandEnvironmentStringsW(info.dirPart.c_str(), expanded, 32768)) dir = expanded;
+        const bool absolute = (dir.size() >= 2 && dir[1] == L':') ||
+                              (dir.size() >= 2 && (dir[0] == L'\\' || dir[0] == L'/'));
+        info.base = absolute ? dir : (panel->Path() + L"\\" + dir);
+        while (info.base.size() > 3 && (info.base.back() == L'\\' || info.base.back() == L'/')) {
+            info.base.pop_back();
+        }
+    }
+    const size_t firstNonSpace = info.text.find_first_not_of(L" \t");
+    info.firstWord = (firstNonSpace == std::wstring::npos) || (firstNonSpace == info.start);
+    return true;
+}
+
+void App::EnsureSuggest() {
+    if (suggest_) return;
+    suggest_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"ListBox", L"",
+                               WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                               0, 0, 10, 10, hwnd_, nullptr, g_inst, nullptr);
+    if (!suggest_) return;
+    SendMessageW(suggest_, WM_SETFONT, (WPARAM)font_, TRUE);
+    SetWindowSubclass(suggest_, SuggestProc, 9, 0);
+}
+
+void App::HideSuggestions() {
+    if (suggest_ && suggestVisible_) ShowWindow(suggest_, SW_HIDE);
+    suggestVisible_ = false;
+    suggestItems_.clear();
+    suggestLabels_.clear();
+}
+
+void App::ShowSuggestions(const std::vector<std::wstring>& labels,
+                          const std::vector<std::wstring>& items, size_t start) {
+    if (labels.empty() || labels.size() != items.size()) {
+        HideSuggestions();
+        return;
+    }
+    EnsureSuggest();
+    if (!suggest_) return;
+
+    suggestLabels_ = labels;
+    suggestItems_ = items;
+    suggestStart_ = start;
+    SendMessageW(suggest_, LB_RESETCONTENT, 0, 0);
+    for (const auto& label : labels) {
+        SendMessageW(suggest_, LB_ADDSTRING, 0, (LPARAM)label.c_str());
+    }
+    SendMessageW(suggest_, LB_SETCURSEL, 0, 0);
+
+    int itemH = (int)SendMessageW(suggest_, LB_GETITEMHEIGHT, 0, 0);
+    if (itemH <= 0) itemH = Scale(18, dpi_);
+    int rows = (int)labels.size();
+    if (rows > 10) rows = 10;
+
+    RECT pr{};
+    GetWindowRect(prompt_, &pr);
+    SetWindowPos(suggest_, HWND_TOP, pr.left, pr.bottom, pr.right - pr.left, rows * itemH + 4,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    suggestVisible_ = true;
+}
+
+void App::UpdateSuggestions() {
+    PromptTokenInfo pt;
+    if (!ReadPromptToken(pt)) {
+        HideSuggestions();
+        return;
+    }
+    if (pt.prefix.empty() && pt.dirPart.empty()) {   // пустой токен — не мешаем набору
+        HideSuggestions();
+        return;
+    }
+
+    struct Cand {
+        int score;
+        std::wstring label;
+        std::wstring insert;
+    };
+    std::vector<Cand> cands;
+
+    std::vector<Entry> entries;
+    DWORD err = 0;
+    if (ListDir(pt.base, false, entries, err)) {
+        for (const auto& e : entries) {
+            if (e.isUp) continue;
+            const std::wstring label = e.name + (e.isDir ? L"\\" : L"");
+            const int score = MatchScore(label, pt.prefix);
+            if (score <= 0) continue;
+            std::wstring ins = pt.dirPart + label;
+            if (ins.find(L' ') != std::wstring::npos) ins = L"\"" + ins + L"\"";
+            cands.push_back({score, label, ins});
+            if (cands.size() >= 400) break;
+        }
+    }
+
+    // Первое слово — ещё и команды из PATH.
+    if (pt.firstWord && pt.dirPart.empty()) {
+        for (const auto& exe : PathExecutables()) {
+            const int score = MatchScore(exe, pt.prefix);
+            if (score <= 0) continue;
+            cands.push_back({score, exe, exe});
+            if (cands.size() >= 400) break;
+        }
+    }
+
+    if (cands.empty()) {
+        HideSuggestions();
+        return;
+    }
+
+    // Если есть совпадения по началу или подстроке, «размазанные» подпоследовательности
+    // (cacls.exe для «al») только мешают — оставляем их лишь как запасной вариант.
+    bool strong = false;
+    for (const auto& c : cands) {
+        if (c.score >= 2) { strong = true; break; }
+    }
+    if (strong) {
+        cands.erase(std::remove_if(cands.begin(), cands.end(),
+                                   [](const Cand& c) { return c.score < 2; }),
+                    cands.end());
+    }
+
+    std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+        return a.score > b.score;
+    });
+    if (cands.size() > 12) cands.resize(12);
+
+    std::vector<std::wstring> labels;
+    std::vector<std::wstring> items;
+    for (const auto& c : cands) {
+        labels.push_back(c.label);
+        items.push_back(c.insert);
+    }
+    ShowSuggestions(labels, items, pt.start);
+}
+
+void App::MoveSuggest(int delta) {
+    if (!suggest_) return;
+    int count = (int)SendMessageW(suggest_, LB_GETCOUNT, 0, 0);
+    if (count <= 0) return;
+    int sel = (int)SendMessageW(suggest_, LB_GETCURSEL, 0, 0);
+    if (sel < 0) sel = 0;
+    sel += delta;
+    if (sel < 0) sel = 0;
+    if (sel >= count) sel = count - 1;
+    SendMessageW(suggest_, LB_SETCURSEL, sel, 0);
+}
+
+void App::AcceptSuggestion(int index) {
+    if (index < 0 || index >= (int)suggestItems_.size()) {
+        HideSuggestions();
+        return;
+    }
+    HWND field = GetWindow(prompt_, GW_CHILD);
+    if (!field) field = prompt_;
+
+    wchar_t buf[4096]{};
+    GetWindowTextW(prompt_, buf, 4096);
+    std::wstring text = buf;
+    const DWORD sel = (DWORD)SendMessageW(field, EM_GETSEL, 0, 0);
+    size_t caret = (size_t)LOWORD(sel);
+    if (caret > text.size()) caret = text.size();
+
+    const std::wstring ins = suggestItems_[index];
+    const size_t from = suggestStart_;
+    const std::wstring next = text.substr(0, std::min(from, text.size())) + ins + text.substr(caret);
+
+    HideSuggestions();
+    SetWindowTextW(prompt_, next.c_str());
+    const size_t pos = std::min(from, text.size()) + ins.size();
+    SendMessageW(field, EM_SETSEL, (WPARAM)pos, (LPARAM)pos);
+    SetFocus(prompt_);
+}
+
+void App::AcceptCurrentSuggestion() {
+    if (!suggest_) return;
+    AcceptSuggestion((int)SendMessageW(suggest_, LB_GETCURSEL, 0, 0));
+}
+
+LRESULT CALLBACK App::SuggestProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                  UINT_PTR id, DWORD_PTR ref) {
+    // Клик по списку не должен активировать окно и уводить фокус из строки.
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 // Ctrl+Enter: элемент открывается в новой вкладке, текущая остаётся на месте.
@@ -3796,6 +4053,22 @@ bool App::PreTranslate(const MSG& msg) {
     bool inList = inLeftList || inRightList;
     bool inPrompt = focus && (focus == prompt_ || GetParent(focus) == prompt_);
 
+    // Открытый список подсказок забирает стрелки, Tab, Enter и Esc.
+    if (suggestVisible_) {
+        if (!inPrompt) {
+            HideSuggestions();
+        } else {
+            switch (msg.wParam) {
+                case VK_DOWN: MoveSuggest(1); return true;
+                case VK_UP: MoveSuggest(-1); return true;
+                case VK_TAB: AcceptCurrentSuggestion(); return true;
+                case VK_RETURN: AcceptCurrentSuggestion(); return true;
+                case VK_ESCAPE: HideSuggestions(); return true;
+                default: break;
+            }
+        }
+    }
+
     if (inLeftList && activeSide_ != 0) SetActivePanel(0);
     if (inRightList && activeSide_ != 1) SetActivePanel(1);
 
@@ -4329,6 +4602,7 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 shiftHeld_ = false;
                 left_.HidePathHover();
                 right_.HidePathHover();
+                HideSuggestions();
             } else if (ActivePanel()) {
                 // Вернулись в окно — перечитываем каталог, как TC: снаружи могли
                 // появиться или исчезнуть файлы, пока мы были не в фокусе.
@@ -4380,6 +4654,14 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (id == ID_PROMPT) {
+                // Набор в строке — обновляем список подсказок под ней.
+                if (HIWORD(wParam) == CBN_EDITCHANGE) {
+                    UpdateSuggestions();
+                    return 0;
+                }                if (HIWORD(wParam) == CBN_KILLFOCUS) {
+                    HideSuggestions();   // ушли из строки — список больше не нужен
+                    return 0;
+                }
                 if (HIWORD(wParam) == CBN_SELCHANGE) {
                     int sel = (int)SendMessageW(prompt_, CB_GETCURSEL, 0, 0);
                     if (sel >= 0) {
@@ -4388,6 +4670,10 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         SetWindowTextW(prompt_, buf);
                     }
                 }
+                return 0;
+            }
+            if (suggest_ && (HWND)lParam == suggest_ && HIWORD(wParam) == LBN_DBLCLK) {
+                AcceptCurrentSuggestion();   // двойной клик по подсказке — вставить
                 return 0;
             }
             Dispatch(id);
@@ -4408,6 +4694,7 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_LBUTTONDOWN: {
+            HideSuggestions();   // клик по панели убирает список подсказок
             int x = GET_X_LPARAM(lParam);
             if (abs(x - SplitX()) <= Scale(3, dpi_)) {
                 draggingSplit_ = true;
