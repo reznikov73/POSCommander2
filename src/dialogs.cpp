@@ -1685,6 +1685,114 @@ bool InputBox(HWND owner, const std::wstring& title, const std::wstring& prompt,
     return false;
 }
 
+// ---------- поиск по истории команд (Ctrl+R) ----------
+
+const WORD kClsList = 0x0083;
+const int kIdHistFilter = 320;
+const int kIdHistList = 321;
+const int kIdHistHint = 322;
+
+struct HistCtx {
+    const std::vector<std::wstring>* items = nullptr;
+    std::wstring chosen;
+};
+
+void HistFill(HWND dlg, HistCtx* ctx) {
+    HWND list = GetDlgItem(dlg, kIdHistList);
+    if (!list || !ctx || !ctx->items) return;
+    wchar_t buf[512]{};
+    GetDlgItemTextW(dlg, kIdHistFilter, buf, 512);
+    const std::wstring needle = Lower(Trim(buf));
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    int first = -1;
+    int count = 0;
+    // Свежие команды — сверху.
+    for (auto it = ctx->items->rbegin(); it != ctx->items->rend(); ++it) {
+        if (!needle.empty() && Lower(*it).find(needle) == std::wstring::npos) continue;
+        const int idx = (int)SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)it->c_str());
+        if (idx >= 0) {
+            if (first < 0) first = idx;
+            ++count;
+        }
+    }
+    if (first >= 0) SendMessageW(list, LB_SETCURSEL, first, 0);
+    const std::wstring hint = L"Найдено: " + std::to_wstring(count) +
+                              L" · Enter — вставить в строку, Esc — отмена";
+    SetDlgItemTextW(dlg, kIdHistHint, hint.c_str());
+}
+
+void HistAccept(HWND dlg, HistCtx* ctx) {
+    if (!ctx) return;
+    HWND list = GetDlgItem(dlg, kIdHistList);
+    const int sel = list ? (int)SendMessageW(list, LB_GETCURSEL, 0, 0) : -1;
+    if (sel < 0) return;
+    wchar_t buf[4096]{};
+    SendMessageW(list, LB_GETTEXT, sel, (LPARAM)buf);
+    ctx->chosen = buf;
+    EndDialog(dlg, 1);
+}
+
+INT_PTR CALLBACK HistSearchProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<HistCtx*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
+    switch (msg) {
+        case WM_INITDIALOG:
+            ctx = reinterpret_cast<HistCtx*>(lParam);
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            SetWindowTextW(dlg, L"История команд");
+            SetFocus(GetDlgItem(dlg, kIdHistFilter));
+            HistFill(dlg, ctx);
+            return FALSE;
+        case WM_COMMAND: {
+            const int id = LOWORD(wParam);
+            const int code = HIWORD(wParam);
+            if (id == IDOK) {
+                HistAccept(dlg, ctx);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            if (id == kIdHistFilter && code == EN_CHANGE) {
+                HistFill(dlg, ctx);
+                return TRUE;
+            }
+            if (id == kIdHistList && code == LBN_DBLCLK) {
+                HistAccept(dlg, ctx);
+                return TRUE;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+bool CommandHistorySearch(HWND owner, const std::vector<std::wstring>& history, std::wstring& chosen) {
+    if (history.empty()) return false;
+
+    DlgBuilder builder(L"История команд", 340, 210);
+    builder.Add(L"Начните печатать — останутся подходящие команды", 0, kClsStatic,
+                WS_CHILD | WS_VISIBLE | SS_LEFT, 10, 8, 320, 12);
+    builder.Add(L"", kIdHistFilter, kClsEdit,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 10, 24, 320, 14);
+    builder.Add(L"", kIdHistList, kClsList,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY, 10, 44, 320, 118);
+    builder.Add(L"Найдено: 0", kIdHistHint, kClsStatic, WS_CHILD | WS_VISIBLE | SS_LEFT, 10, 166, 240, 12);
+    builder.Add(L"Вставить", IDOK, kClsButton, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                196, 186, 60, 16);
+    builder.Add(L"Отмена", IDCANCEL, kClsButton, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                262, 186, 60, 16);
+
+    HistCtx ctx;
+    ctx.items = &history;
+    if (DialogBoxIndirectParamW(g_inst, builder.Get(), owner, HistSearchProc, (LPARAM)&ctx) != 1) return false;
+    if (ctx.chosen.empty()) return false;
+    chosen = ctx.chosen;
+    return true;
+}
+
 bool MarkdownTableRtfSelfTest(std::wstring& detail) {
     // 2-колоночная таблица, затем 3-колоночная: именно эта последовательность
     // ломала разбор, когда в описании ячейки терялся \cellx.

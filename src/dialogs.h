@@ -50,5 +50,9 @@ void CloseLister();
 // «таблица 2 колонки → таблица 3 колонки» принимается целиком.
 bool MarkdownTableRtfSelfTest(std::wstring& detail);
 
+// Поиск по истории команд (Ctrl+R в командной строке): живой фильтр, Enter —
+// вставить выбранную строку. Возвращает false при отмене.
+bool CommandHistorySearch(HWND owner, const std::vector<std::wstring>& history, std::wstring& chosen);
+
 // «О программе»: версия, разработчик и контакты (ссылки кликабельны).
 void ShowAbout(HWND owner);

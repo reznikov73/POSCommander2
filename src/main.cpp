@@ -30,6 +30,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cwctype>
 #include <map>
 #include <memory>
 
@@ -638,6 +639,14 @@ private:
     HMENU menu_ = nullptr;
     HWND label_ = nullptr;
     HWND prompt_ = nullptr;
+    // Автодополнение командной строки (Tab): состояние листания совпадений.
+    bool CompletePromptToken();
+    void ApplyPromptCompletion(const std::wstring& text, size_t caret);
+    std::wstring completeShown_;       // текст поля после нашей подстановки
+    size_t completeStart_ = 0;         // откуда начинается подставленный кусок
+    size_t completeLength_ = 0;        // его длина
+    int completeIndex_ = 0;            // текущий вариант при листании
+    std::vector<std::wstring> completeItems_;
     HWND ver_ = nullptr;                // версия в правом верхнем углу, малозаметным шрифтом
     HFONT verFont_ = nullptr;           // мелкий шрифт для версии
     HWND term_ = nullptr;               // кнопка «Терминал» у командной строки
@@ -1345,6 +1354,171 @@ void App::AppendToPrompt(const std::wstring& text, bool quoted) {
     // вместо быстрого поиска. CB_SETEDITSEL каретку не двигает — EM_SETSEL в поле.
     HWND field = GetWindow(prompt_, GW_CHILD);
     SendMessageW(field ? field : prompt_, EM_SETSEL, (WPARAM)line.size(), (LPARAM)line.size());
+}
+
+// Исполняемые файлы из PATH — для дополнения первого слова команды (кэш на процесс).
+static const std::vector<std::wstring>& PathExecutables() {
+    static std::vector<std::wstring> cache;
+    static bool built = false;
+    if (built) return cache;
+    built = true;
+
+    wchar_t pathBuf[32768]{};
+    if (!GetEnvironmentVariableW(L"PATH", pathBuf, 32768)) return cache;
+
+    std::vector<std::wstring> dirs;
+    std::wstring cur;
+    for (const wchar_t* p = pathBuf;; ++p) {
+        if (*p == L';' || *p == 0) {
+            if (!cur.empty()) dirs.push_back(cur);
+            cur.clear();
+            if (*p == 0) break;
+        } else {
+            cur.push_back(*p);
+        }
+    }
+
+    const wchar_t* exts[] = {L"*.exe", L"*.cmd", L"*.bat", L"*.com"};
+    for (const auto& dir : dirs) {
+        for (const wchar_t* ext : exts) {
+            WIN32_FIND_DATAW fd{};
+            const std::wstring pattern = dir + L"\\" + ext;
+            HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                cache.push_back(fd.cFileName);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    auto byLower = [](const std::wstring& a, const std::wstring& b) { return Lower(a) < Lower(b); };
+    std::sort(cache.begin(), cache.end(), byLower);
+    cache.erase(std::unique(cache.begin(), cache.end(),
+                            [](const std::wstring& a, const std::wstring& b) {
+                                return Lower(a) == Lower(b);
+                            }),
+                cache.end());
+    return cache;
+}
+
+// Tab в командной строке: дополнить текущий токен путём или командой.
+// Повторный Tab листает совпадения; в самом начале — сначала общий префикс.
+bool App::CompletePromptToken() {
+    Panel* panel = ActivePanel();
+    if (!prompt_ || !panel || panel->InFtp() || panel->InArchive()) return false;
+
+    HWND field = GetWindow(prompt_, GW_CHILD);
+    if (!field) field = prompt_;
+
+    wchar_t buf[4096]{};
+    GetWindowTextW(prompt_, buf, 4096);
+    std::wstring text = buf;
+
+    const DWORD sel = (DWORD)SendMessageW(field, EM_GETSEL, 0, 0);
+    int caret = (int)LOWORD(sel);
+    if (caret > (int)text.size()) caret = (int)text.size();
+
+    // Повторный Tab по только что подставленному — листаем варианты.
+    if (!completeItems_.empty() && text == completeShown_ && completeStart_ <= text.size()) {
+        completeIndex_ = (completeIndex_ + 1) % (int)completeItems_.size();
+        const std::wstring& ins = completeItems_[completeIndex_];
+        const std::wstring next = text.substr(0, completeStart_) + ins +
+                                  text.substr(completeStart_ + completeLength_);
+        completeLength_ = ins.size();
+        ApplyPromptCompletion(next, completeStart_ + completeLength_);
+        return true;
+    }
+
+    size_t start = (size_t)caret;
+    while (start > 0 && text[start - 1] != L' ' && text[start - 1] != L'\t') --start;
+    const std::wstring token = text.substr(start, (size_t)caret - start);
+    const std::wstring before = text.substr(0, start);
+
+    const bool quoted = !token.empty() && token.front() == L'"';
+    const std::wstring body = quoted ? token.substr(1) : token;
+    const size_t slash = body.find_last_of(L"\\/");
+    const std::wstring dirPart = (slash == std::wstring::npos) ? L"" : body.substr(0, slash + 1);
+    const std::wstring prefix = (slash == std::wstring::npos) ? body : body.substr(slash + 1);
+
+    std::wstring base = panel->Path();
+    if (!dirPart.empty()) {
+        std::wstring dir = dirPart;
+        wchar_t expanded[32768]{};
+        if (ExpandEnvironmentStringsW(dirPart.c_str(), expanded, 32768)) dir = expanded;
+        const bool absolute = (dir.size() >= 2 && dir[1] == L':') ||
+                              (dir.size() >= 2 && (dir[0] == L'\\' || dir[0] == L'/'));
+        base = absolute ? dir : (panel->Path() + L"\\" + dir);
+        while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+    }
+
+    std::vector<std::wstring> names;
+    std::vector<Entry> entries;
+    DWORD err = 0;
+    if (ListDir(base, false, entries, err)) {
+        for (const auto& e : entries) {
+            if (e.isUp) continue;
+            if (!prefix.empty() && Lower(e.name).rfind(Lower(prefix), 0) != 0) continue;
+            names.push_back(e.name + (e.isDir ? L"\\" : L""));
+        }
+    }
+
+    // Первое слово — ещё и внешние команды из PATH.
+    if (dirPart.empty() && before.find_first_not_of(L" \t") == std::wstring::npos) {
+        for (const auto& exe : PathExecutables()) {
+            if (!prefix.empty() && Lower(exe).rfind(Lower(prefix), 0) != 0) continue;
+            names.push_back(exe);
+        }
+    }
+
+    if (names.empty()) {
+        MessageBeep(MB_ICONWARNING);
+        return false;
+    }
+    if (names.size() > 200) names.resize(200);
+
+    // Сначала дописываем общий префикс — одно нажатие продвигает все варианты.
+    if (names.size() > 1) {
+        std::wstring common = names[0];
+        for (size_t i = 1; i < names.size() && !common.empty(); ++i) {
+            size_t n = 0;
+            while (n < common.size() && n < names[i].size() &&
+                   towlower(common[n]) == towlower(names[i][n])) {
+                ++n;
+            }
+            common.resize(n);
+        }
+        if (common.size() > prefix.size()) {
+            std::wstring ins = dirPart + common;
+            if (ins.find(L' ') != std::wstring::npos) ins = L"\"" + ins + L"\"";
+            completeItems_.clear();
+            ApplyPromptCompletion(text.substr(0, start) + ins + text.substr((size_t)caret),
+                                  start + ins.size());
+            return true;
+        }
+    }
+
+    completeItems_.clear();
+    for (const auto& name : names) {
+        std::wstring ins = dirPart + name;
+        if (ins.find(L' ') != std::wstring::npos) ins = L"\"" + ins + L"\"";
+        completeItems_.push_back(ins);
+    }
+    completeStart_ = start;
+    completeIndex_ = 0;
+    completeLength_ = completeItems_[0].size();
+    ApplyPromptCompletion(text.substr(0, start) + completeItems_[0] + text.substr((size_t)caret),
+                          start + completeLength_);
+    return true;
+}
+
+void App::ApplyPromptCompletion(const std::wstring& text, size_t caret) {
+    SetWindowTextW(prompt_, text.c_str());
+    HWND field = GetWindow(prompt_, GW_CHILD);
+    if (!field) field = prompt_;
+    SendMessageW(field, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
+    completeShown_ = text;
+    SetFocus(prompt_);
 }
 
 // Ctrl+Enter: элемент открывается в новой вкладке, текущая остаётся на месте.
@@ -3656,6 +3830,9 @@ bool App::PreTranslate(const MSG& msg) {
                 ActivePanel()->FocusList();
                 return true;
             case VK_TAB:
+                // Tab в строке — автодополнение пути/команды (TC: подсказка по путям),
+                // если дополнить нечем — в панель, как раньше.
+                if (CompletePromptToken()) return true;
                 ActivePanel()->FocusList();
                 return true;
             default:
@@ -3763,6 +3940,17 @@ bool App::PreTranslate(const MSG& msg) {
                 case 'Z':
                     SendMessageW(GetWindow(prompt_, GW_CHILD), EM_UNDO, 0, 0);
                     return true;
+                case 'R': {                 // Ctrl+R — поиск по истории команд
+                    std::wstring chosen;
+                    if (CommandHistorySearch(hwnd_, history_, chosen)) {
+                        SetWindowTextW(prompt_, chosen.c_str());
+                        HWND field = GetWindow(prompt_, GW_CHILD);
+                        SendMessageW(field ? field : prompt_, EM_SETSEL, (WPARAM)chosen.size(),
+                                     (LPARAM)chosen.size());
+                        SetFocus(prompt_);
+                    }
+                    return true;
+                }
                 default:
                     break;
             }
