@@ -27,6 +27,14 @@ void ResetSevenZipCache();
 bool ExtractFromArchive(const std::wstring& archive, const std::vector<std::wstring>& innerPaths,
                         const std::wstring& target, std::wstring& error);
 
+// Распаковка выбранных записей из текущего каталога архива — «как из обычной папки»:
+// 7-Zip ищет запись по полному пути, а в target элементы попадают без каталога, в котором
+// стоит панель (поведение Total Commander: из py-gpt.zip\py-gpt файл ложится прямо в цель).
+// innerDir пусто — панель в корне архива, результат как у ExtractFromArchive.
+bool ExtractFromArchiveRelative(HWND owner, const std::wstring& archive, const std::wstring& innerDir,
+                                const std::vector<std::wstring>& names, const std::wstring& target,
+                                std::wstring& error);
+
 // Упаковка файлов в архив (формат по расширению: .zip, .7z, .tar).
 bool CreateArchive(const std::wstring& archivePath, const std::vector<std::wstring>& items,
                    std::wstring& error);

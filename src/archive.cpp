@@ -1,6 +1,7 @@
 #include "archive.h"
 
 #include "dialogs.h"
+#include "ops.h"
 #include "zip.h"
 #include "util.h"
 
@@ -8,6 +9,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -723,6 +725,66 @@ bool ExtractFromArchive(const std::wstring& archive, const std::vector<std::wstr
     return true;
 }
 
+
+// 7-Zip (и встроенный движок) восстанавливает путь от корня архива. Чтобы копия из
+// подкаталога вела себя как копия из обычной папки, распаковываем полным путём и
+// поднимаем выбранные элементы на уровень выше — сами, без 7z.
+bool ExtractFromArchiveRelative(HWND owner, const std::wstring& archive, const std::wstring& innerDir,
+                                const std::vector<std::wstring>& names, const std::wstring& target,
+                                std::wstring& error) {
+    if (names.empty()) return false;
+    // Панель в корне архива: полный путь и есть имя, поднимать нечего.
+    if (innerDir.empty()) return ExtractFromArchive(archive, names, target, error);
+
+    std::vector<std::pair<std::wstring, std::wstring>> moves;   // куда 7z положит → куда надо
+    moves.reserve(names.size());
+    for (const auto& name : names) {
+        moves.emplace_back(JoinPath(JoinPath(target, innerDir), name), JoinPath(target, name));
+    }
+
+    // Совпадение имён в цели — спрашиваем один раз на операцию.
+    bool asked = false;
+    bool replace = false;
+    for (const auto& m : moves) {
+        if (!PathExists(m.second)) continue;
+        if (!asked) {
+            const std::wstring leaf = m.second.substr(m.second.find_last_of(L'\\') + 1);
+            const std::wstring question = L"В целевом каталоге уже есть «" + leaf + L"».\nЗаменить?";
+            if (MessageBoxW(owner, question.c_str(), L"Распаковка из архива",
+                            MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+                error.clear();          // отмена — без лишнего сообщения об ошибке
+                return false;
+            }
+            asked = true;
+            replace = true;
+        }
+    }
+
+    std::vector<std::wstring> inner;
+    inner.reserve(names.size());
+    for (const auto& name : names) inner.push_back(innerDir + L"\\" + name);
+
+    if (!ExtractFromArchive(archive, inner, target, error)) return false;
+
+    for (const auto& m : moves) {
+        if (!PathExists(m.first)) {
+            error = L"Не удалось распаковать:\n" + m.first;
+            return false;
+        }
+        if (replace && PathExists(m.second)) DeleteViaShell(owner, {m.second}, true, true);
+        if (!MoveFileExW(m.first.c_str(), m.second.c_str(), MOVEFILE_COPY_ALLOWED)) {
+            error = L"Не удалось перенести распакованное:\n" + m.second + L"\n" + ErrText(GetLastError());
+            return false;
+        }
+    }
+
+    // Опустевшие каталоги префикса убираем: только пустые, чужие файлы не трогаем.
+    std::wstring dir = JoinPath(target, innerDir);
+    while (dir.size() > target.size() + 1 && RemoveDirectoryW(dir.c_str())) {
+        dir = ParentPath(dir);
+    }
+    return true;
+}
 
 namespace {
 std::wstring ArchiveLeaf(const std::wstring& path);

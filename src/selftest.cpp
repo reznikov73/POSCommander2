@@ -144,6 +144,26 @@ void CheckArchives(Report& rep, const std::wstring& base) {
     rep.Check(ArchiveCanModify(zip), L"Архив: zip можно менять");
     rep.Check(!ArchiveCanModify(base + L"\\т.rar"), L"Архив: rar только для чтения");
 
+    // Копия из подкаталога архива: файл ложится в цель без каталога, в котором стоит панель.
+    {
+        const std::wstring headZip = base + L"\\head.zip";
+        const std::wstring headSrc = base + L"\\head-file.txt";
+        WriteText(headSrc, "рецепт AppImage");
+        std::wstring headErr;
+        std::vector<std::wstring> headFiles = {headSrc};
+        if (ArchiveAdd(nullptr, headZip, L"py-gpt", headFiles, headErr)) {
+            const std::wstring headOut = base + L"\\head-out";
+            MakeDir(headOut);
+            std::vector<std::wstring> picked = {L"head-file.txt"};
+            const bool moved = ExtractFromArchiveRelative(nullptr, headZip, L"py-gpt", picked, headOut, headErr);
+            rep.Check(moved, L"Архив: копия из подкаталога", headErr);
+            rep.Check(ReadText(headOut + L"\\head-file.txt") == "рецепт AppImage",
+                      L"Архив: из подкаталога файл лёг прямо в цель");
+            rep.Check(GetFileAttributesW((headOut + L"\\py-gpt").c_str()) == INVALID_FILE_ATTRIBUTES,
+                      L"Архив: каталог панели в цели не создан");
+        }
+    }
+
     // Встроенный zip-движок (работает и без 7-Zip).
     {
         const std::wstring builtinZip = base + L"\\встроенный.zip";

@@ -2148,15 +2148,15 @@ void App::DoCopyMove(bool move) {
             ShowError(L"Между архивами копирование не поддерживается.");
             return;
         }
-        std::vector<std::wstring> inner;
-        std::wstring prefix = panel->ArchiveInner().empty() ? L"" : panel->ArchiveInner() + L"\\";
-        for (auto& name : panel->SelectedNames()) inner.push_back(prefix + name);
-        if (inner.empty()) return;
+        // Кладём элементы как при копировании из обычной папки: без каталога, в котором
+        // стоит панель (из py-gpt.zip\py-gpt файл идёт прямо в цель, как в TC).
+        std::vector<std::wstring> names = panel->SelectedNames();
+        if (names.empty()) return;
 
         std::wstring target = other->Path();
         std::wstring error;
-        if (!ExtractFromArchive(panel->ArchiveFile(), inner, target, error)) {
-            ShowError(error);
+        if (!ExtractFromArchiveRelative(hwnd_, panel->ArchiveFile(), panel->ArchiveInner(), names, target, error)) {
+            if (!error.empty()) ShowError(error);
             return;
         }
         panel->ClearMarks();
