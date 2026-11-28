@@ -1819,6 +1819,139 @@ bool CommandHistorySearch(HWND owner, const std::vector<std::wstring>& history, 
     return true;
 }
 
+// ---------- палитра команд (Ctrl+Shift+P) ----------
+
+const int kIdPalFilter = 330;
+const int kIdPalList = 331;
+const int kIdPalHint = 332;
+
+struct PaletteCtx {
+    const std::vector<PaletteEntry>* items = nullptr;
+    std::vector<int> shown;   // индексы items для текущего фильтра
+    int chosen = -1;
+};
+
+void PaletteFill(HWND dlg, PaletteCtx* ctx) {
+    HWND list = GetDlgItem(dlg, kIdPalList);
+    if (!list || !ctx || !ctx->items) return;
+    wchar_t buf[256]{};
+    GetDlgItemTextW(dlg, kIdPalFilter, buf, 256);
+    const std::wstring needle = Lower(Trim(buf));
+
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    ctx->shown.clear();
+    for (size_t i = 0; i < ctx->items->size(); ++i) {
+        const auto& item = (*ctx->items)[i];
+        if (!needle.empty()) {
+            const std::wstring hay = Lower(item.title + L" " + item.keys);
+            if (hay.find(needle) == std::wstring::npos) continue;
+        }
+        const std::wstring line = item.keys.empty() ? item.title : (item.title + L"    " + item.keys);
+        SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)line.c_str());
+        ctx->shown.push_back((int)i);
+    }
+    if (!ctx->shown.empty()) SendMessageW(list, LB_SETCURSEL, 0, 0);
+    const std::wstring hint = L"Найдено: " + std::to_wstring(ctx->shown.size()) +
+                              L" · Enter — выполнить, Esc — отмена";
+    SetDlgItemTextW(dlg, kIdPalHint, hint.c_str());
+}
+
+void PaletteAccept(HWND dlg, PaletteCtx* ctx) {
+    if (!ctx || !ctx->items) return;
+    HWND list = GetDlgItem(dlg, kIdPalList);
+    const int sel = list ? (int)SendMessageW(list, LB_GETCURSEL, 0, 0) : -1;
+    if (sel < 0 || sel >= (int)ctx->shown.size()) return;
+    ctx->chosen = (*ctx->items)[ctx->shown[sel]].command;
+    EndDialog(dlg, 1);
+}
+
+// Стрелки листают список прямо из поля поиска.
+LRESULT CALLBACK PaletteFilterProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                   UINT_PTR id, DWORD_PTR ref) {
+    if (msg == WM_KEYDOWN) {
+        const bool down = (wParam == VK_DOWN || wParam == VK_NEXT);
+        const bool up = (wParam == VK_UP || wParam == VK_PRIOR);
+        if (down || up) {
+            HWND list = GetDlgItem(GetParent(hwnd), kIdPalList);
+            if (list) {
+                const int count = (int)SendMessageW(list, LB_GETCOUNT, 0, 0);
+                if (count > 0) {
+                    int sel = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
+                    if (sel < 0) sel = 0;
+                    sel += (wParam == VK_PRIOR || wParam == VK_NEXT) ? (down ? 10 : -10) : (down ? 1 : -1);
+                    if (sel < 0) sel = 0;
+                    if (sel >= count) sel = count - 1;
+                    SendMessageW(list, LB_SETCURSEL, sel, 0);
+                }
+            }
+            return 0;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+INT_PTR CALLBACK PaletteProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<PaletteCtx*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
+    switch (msg) {
+        case WM_INITDIALOG:
+            ctx = reinterpret_cast<PaletteCtx*>(lParam);
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            SetWindowTextW(dlg, L"Команды");
+            SetFocus(GetDlgItem(dlg, kIdPalFilter));
+            SetWindowSubclass(GetDlgItem(dlg, kIdPalFilter), PaletteFilterProc, 1, 0);
+            PaletteFill(dlg, ctx);
+            return FALSE;
+        case WM_COMMAND: {
+            const int id = LOWORD(wParam);
+            const int code = HIWORD(wParam);
+            if (id == IDOK) {
+                PaletteAccept(dlg, ctx);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            if (id == kIdPalFilter && code == EN_CHANGE) {
+                PaletteFill(dlg, ctx);
+                return TRUE;
+            }
+            if (id == kIdPalList && code == LBN_DBLCLK) {
+                PaletteAccept(dlg, ctx);
+                return TRUE;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& command) {
+    if (items.empty()) return false;
+
+    DlgBuilder builder(L"Команды", 360, 250);
+    builder.Add(L"Начните печатать название или клавиши", 0, kClsStatic,
+                WS_CHILD | WS_VISIBLE | SS_LEFT, 10, 8, 340, 12);
+    builder.Add(L"", kIdPalFilter, kClsEdit,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 10, 24, 340, 14);
+    builder.Add(L"", kIdPalList, kClsList,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY, 10, 44, 340, 158);
+    builder.Add(L"Найдено: 0", kIdPalHint, kClsStatic, WS_CHILD | WS_VISIBLE | SS_LEFT, 10, 206, 250, 12);
+    builder.Add(L"Выполнить", IDOK, kClsButton, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                216, 226, 66, 16);
+    builder.Add(L"Отмена", IDCANCEL, kClsButton, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                286, 226, 66, 16);
+
+    PaletteCtx ctx;
+    ctx.items = &items;
+    if (DialogBoxIndirectParamW(g_inst, builder.Get(), owner, PaletteProc, (LPARAM)&ctx) != 1) return false;
+    if (ctx.chosen <= 0) return false;
+    command = ctx.chosen;
+    return true;
+}
+
 bool MarkdownTableRtfSelfTest(std::wstring& detail) {
     // 2-колоночная таблица, затем 3-колоночная: именно эта последовательность
     // ломала разбор, когда в описании ячейки терялся \cellx.

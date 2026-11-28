@@ -220,6 +220,7 @@ struct PromptTokenInfo {
     std::wstring prefix;     // набранное имя
     std::wstring base;       // каталог для перечисления
     bool firstWord = false;  // токен — первое слово строки
+    bool secondWord = false; // токен — второе слово (аргумент команды)
 };
 
 
@@ -623,6 +624,8 @@ private:
     void ShowCommandHistory();   // Alt+F8
     void ShowTabList();          // Ctrl+Shift+A
     void RunCommandLine();
+    // Переход в недавний каталог по фрагменту пути (команда «z»/«j»).
+    std::wstring FindRecentDir(const std::wstring& fragment) const;
     void SaveState();
     void UpdateTitle();
     void BrowseNetwork();
@@ -661,6 +664,7 @@ private:
     // Подсказки под строкой (этап 2): список совпадений без похищения фокуса.
     HWND suggest_ = nullptr;
     bool suggestVisible_ = false;
+    bool suggestPicked_ = false;      // пользователь выбрал пункт стрелками
     size_t suggestStart_ = 0;
     std::vector<std::wstring> suggestItems_;
     std::vector<std::wstring> suggestLabels_;
@@ -1386,6 +1390,169 @@ void App::AppendToPrompt(const std::wstring& text, bool quoted) {
     SendMessageW(field ? field : prompt_, EM_SETSEL, (WPARAM)line.size(), (LPARAM)line.size());
 }
 
+// Палитра команд (Ctrl+Shift+P): действия, не зависящие от выбранного файла.
+static const std::vector<PaletteEntry>& PaletteCommands() {
+    static const std::vector<PaletteEntry> table = {
+        {IDM_BRANCH, L"Ветка: плоский список поддерева", L"Ctrl+B"},
+        {IDM_TREE, L"Дерево каталогов", L"Ctrl+F8"},
+        {IDM_SEARCH, L"Поиск файлов (маска, текст, архивы)", L"Alt+F7"},
+        {IDM_PACK, L"Упаковать в архив", L"Alt+F5"},
+        {IDM_UNPACK, L"Распаковать архив", L""},
+        {IDM_SYNC, L"Синхронизация каталогов", L""},
+        {IDM_DUPES, L"Поиск дубликатов", L""},
+        {IDM_DIFF, L"Сравнить файлы", L""},
+        {IDM_BATCH_RENAME, L"Пакетное переименование", L"Ctrl+M"},
+        {IDM_UNDO_RENAME, L"Отменить переименование", L"Ctrl+Z"},
+        {IDM_QUEUE, L"Очередь операций", L""},
+        {IDM_QUICKVIEW, L"Быстрый просмотр на другой панели", L"Ctrl+Q"},
+        {IDM_HIDDEN, L"Скрытые и системные файлы", L"Ctrl+H"},
+        {IDM_SWAP, L"Поменять панели местами", L"Ctrl+U"},
+        {IDM_REFRESH, L"Обновить панель", L"Ctrl+R"},
+        {IDM_BRIEF, L"Краткий вид", L"Ctrl+F1"},
+        {IDM_DETAIL, L"Подробный вид", L"Ctrl+F2"},
+        {IDM_SORT_NAME, L"Сортировка по имени", L"Ctrl+F3"},
+        {IDM_SORT_EXT, L"Сортировка по типу", L"Ctrl+F4"},
+        {IDM_SORT_DATE, L"Сортировка по дате", L"Ctrl+F5"},
+        {IDM_SORT_SIZE, L"Сортировка по размеру", L"Ctrl+F6"},
+        {IDM_SORT_NONE, L"Без сортировки", L"Ctrl+F7"},
+        {IDM_TAB_NEW, L"Новая вкладка", L"Ctrl+T"},
+        {IDM_TAB_CLOSE, L"Закрыть вкладку", L"Ctrl+W"},
+        {IDM_TAB_CLOSEALL, L"Закрыть все вкладки", L"Ctrl+Shift+W"},
+        {IDM_TAB_LIST, L"Список вкладок", L"Ctrl+Shift+A"},
+        {IDM_BOOKMARK_SHOW, L"Избранное (закладки)", L"Ctrl+D"},
+        {IDM_BOOKMARK_ADD, L"Добавить текущий каталог в избранное", L""},
+        {IDM_DIRSIZE, L"Посчитать размеры каталогов", L"Alt+Shift+Enter"},
+        {IDM_PROPERTIES, L"Свойства", L"Alt+Enter"},
+        {IDM_COPY_PATH, L"Копировать путь", L"Ctrl+Shift+C"},
+        {IDM_CMDHIST, L"История команд", L"Alt+F8"},
+        {IDM_SEL_ALL, L"Отметить всё", L"Ctrl+A"},
+        {IDM_SEL_NONE, L"Снять отметки", L""},
+        {IDM_SEL_INVERT, L"Инвертировать отметки", L""},
+        {IDM_SEL_MASK, L"Отметить по маске", L"Num +"},
+        {IDM_NET_UNC, L"Перейти по UNC-пути", L""},
+        {IDM_NET_BROWSE, L"Обзор сети", L""},
+        {IDM_FTP_CONNECT, L"FTP: подключиться", L"Ctrl+F"},
+        {IDM_FTP_DISCONNECT, L"FTP: отключиться", L"Ctrl+Shift+F"},
+        {IDM_OPEN_NEW_TAB, L"Открыть в новой вкладке", L"Ctrl+↑"},
+        {IDM_CONSOLE, L"Терминал (cmd) в каталоге панели", L""},
+        {IDM_EXPLORER, L"Открыть в Проводнике", L""},
+        {IDM_NEWFILE, L"Новый текстовый файл", L"Shift+F4"},
+        {IDM_PREFS, L"Настройки", L""},
+        {IDM_HELP, L"Горячие клавиши (справка)", L"F1"},
+        {IDM_SEVENZIP, L"Проверить 7-Zip", L""},
+        {IDM_ABOUT, L"О программе", L""},
+    };
+    return table;
+}
+
+// ---------- подсказки флагов и подкоманд известных программ ----------
+
+struct HintItem {
+    const wchar_t* text;
+    const wchar_t* note;
+};
+
+struct HintCmd {
+    const wchar_t* cmd;
+    const HintItem* items;
+    int count;
+    bool subcommands = false;   // подкоманды (git status), а не только флаги
+};
+
+static const HintItem kSevenZipHints[] = {
+    {L"a", L"добавить в архив"},        {L"x", L"распаковать с путями"},
+    {L"e", L"распаковать в один каталог"}, {L"l", L"список содержимого"},
+    {L"t", L"проверить архив"},          {L"d", L"удалить из архива"},
+    {L"u", L"обновить архив"},          {L"-y", L"все вопросы — да"},
+    {L"-o", L"каталог назначения"},     {L"-p", L"пароль"},
+    {L"-mx", L"степень сжатия"},        {L"-tzip", L"формат zip"},
+    {L"-t7z", L"формат 7z"},
+};
+
+static const HintItem kGitHints[] = {
+    {L"status", L"состояние"},      {L"log", L"история"},
+    {L"diff", L"различия"},         {L"add", L"в индекс"},
+    {L"commit", L"зафиксировать"},  {L"push", L"отправить"},
+    {L"pull", L"забрать"},          {L"fetch", L"обновить ссылки"},
+    {L"checkout", L"переключить"},  {L"switch", L"переключить ветку"},
+    {L"branch", L"ветки"},          {L"merge", L"слить"},
+    {L"rebase", L"перебазировать"}, {L"stash", L"спрятать"},
+    {L"clone", L"клонировать"},     {L"remote", L"удалённые"},
+    {L"reset", L"сбросить"},        {L"restore", L"восстановить"},
+    {L"clean", L"убрать лишнее"},   {L"show", L"показать объект"},
+};
+
+static const HintItem kRobocopyHints[] = {
+    {L"/E", L"все подкаталоги"},        {L"/MIR", L"зеркало"},
+    {L"/MOV", L"перенести файлы"},      {L"/MOVE", L"перенести всё"},
+    {L"/S", L"подкаталоги без пустых"},  {L"/XO", L"не перезаписывать старые"},
+    {L"/XN", L"не копировать новые"},    {L"/R:3", L"повторов на файл"},
+    {L"/W:5", L"пауза между повторами"}, {L"/MT:8", L"многопоточность"},
+    {L"/NP", L"без процентов"},         {L"/LOG+:log.txt", L"дописывать в лог"},
+};
+
+static const HintItem kCurlHints[] = {
+    {L"-o", L"в файл"},        {L"-O", L"в файл с именем из URL"},
+    {L"-L", L"следовать редиректам"}, {L"-I", L"только заголовки"},
+    {L"-X", L"метод"},         {L"-H", L"заголовок"},
+    {L"-d", L"данные"},        {L"-F", L"форма"},
+    {L"-s", L"тихо"},          {L"-k", L"без проверки TLS"},
+};
+
+static const HintItem kPingHints[] = {
+    {L"-t", L"до остановки"}, {L"-n", L"число пакетов"},
+    {L"-l", L"размер"},        {L"-w", L"таймаут, мс"},
+};
+
+static const HintItem kDotnetHints[] = {
+    {L"build", L"собрать"},   {L"run", L"запустить"},
+    {L"test", L"тесты"},      {L"publish", L"опубликовать"},
+    {L"restore", L"пакеты"},  {L"pack", L"nuget-пакет"},
+};
+
+static const HintItem kWingetHints[] = {
+    {L"search", L"найти"},    {L"install", L"установить"},
+    {L"list", L"список"},     {L"upgrade", L"обновить"},
+    {L"uninstall", L"удалить"}, {L"source", L"источники"},
+};
+
+#define HINT_COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
+
+static const HintCmd kHints[] = {
+    {L"7z", kSevenZipHints, HINT_COUNT(kSevenZipHints)},
+    {L"7za", kSevenZipHints, HINT_COUNT(kSevenZipHints)},
+    {L"7zg", kSevenZipHints, HINT_COUNT(kSevenZipHints)},
+    {L"git", kGitHints, HINT_COUNT(kGitHints), true},
+    {L"robocopy", kRobocopyHints, HINT_COUNT(kRobocopyHints)},
+    {L"curl", kCurlHints, HINT_COUNT(kCurlHints)},
+    {L"ping", kPingHints, HINT_COUNT(kPingHints)},
+    {L"dotnet", kDotnetHints, HINT_COUNT(kDotnetHints), true},
+    {L"winget", kWingetHints, HINT_COUNT(kWingetHints), true},
+};
+
+// Первое слово строки без кавычек, каталога и .exe — для поиска в таблице подсказок.
+static std::wstring FirstWordLeaf(const std::wstring& text) {
+    size_t i = text.find_first_not_of(L" \t");
+    if (i == std::wstring::npos) return L"";
+    size_t j = text.find_first_of(L" \t", i);
+    std::wstring word = text.substr(i, j == std::wstring::npos ? std::wstring::npos : j - i);
+    if (!word.empty() && word.front() == L'"') word.erase(word.begin());
+    if (!word.empty() && word.back() == L'"') word.pop_back();
+    const size_t slash = word.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) word = word.substr(slash + 1);
+    word = Lower(word);
+    if (word.size() > 4 && word.compare(word.size() - 4, 4, L".exe") == 0) word.resize(word.size() - 4);
+    return word;
+}
+
+static const HintCmd* FindHintCmd(const std::wstring& leaf) {
+    if (leaf.empty()) return nullptr;
+    for (const auto& h : kHints) {
+        if (leaf == h.cmd) return &h;
+    }
+    return nullptr;
+}
+
 // Исполняемые файлы из PATH — для дополнения первого слова команды (кэш на процесс).
 static const std::vector<std::wstring>& PathExecutables() {
     static std::vector<std::wstring> cache;
@@ -1597,7 +1764,9 @@ bool App::ReadPromptToken(PromptTokenInfo& info) {
     const std::wstring token = info.text.substr(info.start, info.caret - info.start);
     const bool quoted = !token.empty() && token.front() == L'"';
     const std::wstring body = quoted ? token.substr(1) : token;
-    const size_t slash = body.find_last_of(L"\\/");
+    // Ключ команды (/MIR, -y) — это не путь: обратную черту/слеш как разделитель не берём.
+    const bool flagLike = !body.empty() && (body[0] == L'-' || body[0] == L'/');
+    const size_t slash = flagLike ? std::wstring::npos : body.find_last_of(L"\\/");
     info.dirPart = (slash == std::wstring::npos) ? L"" : body.substr(0, slash + 1);
     info.prefix = (slash == std::wstring::npos) ? body : body.substr(slash + 1);
 
@@ -1615,6 +1784,20 @@ bool App::ReadPromptToken(PromptTokenInfo& info) {
     }
     const size_t firstNonSpace = info.text.find_first_not_of(L" \t");
     info.firstWord = (firstNonSpace == std::wstring::npos) || (firstNonSpace == info.start);
+
+    // Сколько слов стоит до текущего токена: 1 — токен второй (аргумент команды).
+    int wordIndex = 0;
+    bool inWord = false;
+    for (size_t i = 0; i < info.start; ++i) {
+        const wchar_t ch = info.text[i];
+        if (ch == L' ' || ch == L'\t') {
+            inWord = false;
+        } else if (!inWord) {
+            inWord = true;
+            ++wordIndex;
+        }
+    }
+    info.secondWord = (wordIndex == 1);
     return true;
 }
 
@@ -1647,6 +1830,7 @@ void App::ShowSuggestions(const std::vector<std::wstring>& labels,
     suggestLabels_ = labels;
     suggestItems_ = items;
     suggestStart_ = start;
+    suggestPicked_ = false;
     SendMessageW(suggest_, LB_RESETCONTENT, 0, 0);
     for (const auto& label : labels) {
         SendMessageW(suggest_, LB_ADDSTRING, 0, (LPARAM)label.c_str());
@@ -1671,7 +1855,13 @@ void App::UpdateSuggestions() {
         HideSuggestions();
         return;
     }
-    if (pt.prefix.empty() && pt.dirPart.empty()) {   // пустой токен — не мешаем набору
+    // Второй и дальше токен при известной программе — подсказываем флаги/подкоманды.
+    const HintCmd* hint = pt.firstWord ? nullptr : FindHintCmd(FirstWordLeaf(pt.text));
+    const bool hintMode = hint && pt.secondWord &&
+                          (hint->subcommands || pt.prefix.empty() ||
+                           pt.prefix[0] == L'-' || pt.prefix[0] == L'/');
+
+    if (pt.prefix.empty() && pt.dirPart.empty() && !hintMode) {   // пустой токен — не мешаем набору
         HideSuggestions();
         return;
     }
@@ -1683,9 +1873,21 @@ void App::UpdateSuggestions() {
     };
     std::vector<Cand> cands;
 
+    if (hintMode) {
+        for (int i = 0; i < hint->count; ++i) {
+            const std::wstring flag = hint->items[i].text;
+            const int score = MatchScore(flag, pt.prefix);
+            if (score == 0) continue;
+            std::wstring label = flag;
+            label += L"  —  ";
+            label += hint->items[i].note;
+            cands.push_back({score, label, flag});
+        }
+    }
+
     std::vector<Entry> entries;
     DWORD err = 0;
-    if (ListDir(pt.base, false, entries, err)) {
+    if (!hintMode && ListDir(pt.base, false, entries, err)) {
         for (const auto& e : entries) {
             if (e.isUp) continue;
             const std::wstring label = e.name + (e.isDir ? L"\\" : L"");
@@ -1699,7 +1901,7 @@ void App::UpdateSuggestions() {
     }
 
     // Первое слово — ещё и команды из PATH.
-    if (pt.firstWord && pt.dirPart.empty()) {
+    if (!hintMode && pt.firstWord && pt.dirPart.empty()) {
         for (const auto& exe : PathExecutables()) {
             const int score = MatchScore(exe, pt.prefix);
             if (score <= 0) continue;
@@ -1749,6 +1951,7 @@ void App::MoveSuggest(int delta) {
     if (sel < 0) sel = 0;
     if (sel >= count) sel = count - 1;
     SendMessageW(suggest_, LB_SETCURSEL, sel, 0);
+    suggestPicked_ = true;   // после выбора стрелками Enter вставит вариант
 }
 
 void App::AcceptSuggestion(int index) {
@@ -2938,9 +3141,43 @@ void App::RunCommandLine() {
         return;
     }
 
+    // z <фрагмент> / j <фрагмент> — переход в недавний каталог (история панелей и избранное).
+    if (lower.rfind(L"z ", 0) == 0 || lower.rfind(L"j ", 0) == 0) {
+        const std::wstring fragment = Trim(command.substr(2));
+        if (!fragment.empty()) {
+            const std::wstring target = FindRecentDir(fragment);
+            if (target.empty()) {
+                ShowError(L"Не найден недавний каталог по фрагменту «" + fragment + L"»");
+            } else if (!ActivePanel()->Navigate(target)) {
+                ShowError(ActivePanel()->NavigateError());
+            }
+            UpdatePromptLabel();
+            return;
+        }
+    }
+
     std::wstring cwd = ActivePanel()->Path();
     HINSTANCE r = ShellExecuteW(hwnd_, L"open", command.c_str(), nullptr, cwd.c_str(), SW_SHOWNORMAL);
     if ((INT_PTR)r <= 32) ShowError(L"Не удалось выполнить:\n" + command);
+}
+
+// Быстрый переход: ищем свежий каталог по фрагменту пути в истории обеих панелей и в избранном.
+std::wstring App::FindRecentDir(const std::wstring& fragment) const {
+    const std::wstring needle = Lower(fragment);
+    auto hit = [&](const std::wstring& path) {
+        return !path.empty() && Lower(path).find(needle) != std::wstring::npos && IsDirectory(path);
+    };
+    const Panel* panels[2] = {&left_, &right_};
+    for (const Panel* p : panels) {
+        const auto& hist = p->PathHistory();
+        for (auto it = hist.rbegin(); it != hist.rend(); ++it) {
+            if (hit(*it)) return *it;
+        }
+    }
+    for (const auto& bookmark : GetSettings().bookmarks) {
+        if (hit(bookmark)) return bookmark;
+    }
+    return L"";
 }
 
 // Закладки каталогов: список хранится в настройках.
@@ -4071,7 +4308,15 @@ bool App::PreTranslate(const MSG& msg) {
                 case VK_DOWN: MoveSuggest(1); return true;
                 case VK_UP: MoveSuggest(-1); return true;
                 case VK_TAB: AcceptCurrentSuggestion(); return true;
-                case VK_RETURN: AcceptCurrentSuggestion(); return true;
+                case VK_RETURN:
+                    // Enter выполняет команду; вставляет — только если вариант
+                    // выбран стрелками (иначе не набрать бы «z sub1» и прочие).
+                    if (suggestPicked_) {
+                        AcceptCurrentSuggestion();
+                        return true;
+                    }
+                    HideSuggestions();
+                    break;
                 case VK_ESCAPE: HideSuggestions(); return true;
                 default: break;
             }
@@ -4230,6 +4475,12 @@ bool App::PreTranslate(const MSG& msg) {
                 default:
                     break;
             }
+        }
+        // Ctrl+Shift+P — палитра команд: поиск по действиям приложения.
+        if (shift && msg.wParam == 'P') {
+            int paletteCmd = 0;
+            if (CommandPalette(hwnd_, PaletteCommands(), paletteCmd)) Dispatch(paletteCmd);
+            return true;
         }
         switch (msg.wParam) {
             case 'A':

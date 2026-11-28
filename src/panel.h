@@ -118,6 +118,8 @@ public:
 
     bool GoBack();
     bool GoForward();
+    // История посещённых каталогов панели (для переходов «z фрагмент»).
+    const std::vector<std::wstring>& PathHistory() const { return history_; }
     bool CanGoBack() const { return histPos_ > 0; }
     bool CanGoForward() const { return histPos_ >= 0 && histPos_ + 1 < (int)history_.size(); }
 

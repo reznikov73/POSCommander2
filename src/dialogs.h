@@ -54,5 +54,13 @@ bool MarkdownTableRtfSelfTest(std::wstring& detail);
 // вставить выбранную строку. Возвращает false при отмене.
 bool CommandHistorySearch(HWND owner, const std::vector<std::wstring>& history, std::wstring& chosen);
 
+// Палитра команд (Ctrl+Shift+P): поиск по действиям приложения.
+struct PaletteEntry {
+    int command = 0;
+    std::wstring title;
+    std::wstring keys;
+};
+bool CommandPalette(HWND owner, const std::vector<PaletteEntry>& items, int& command);
+
 // «О программе»: версия, разработчик и контакты (ссылки кликабельны).
 void ShowAbout(HWND owner);
