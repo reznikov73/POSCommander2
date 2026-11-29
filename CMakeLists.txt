@@ -28,6 +28,7 @@ endif()
 
 add_executable(PosFiles WIN32
   src/main.cpp
+  src/ai.cpp
   src/panel.cpp
   src/util.cpp
   src/dialogs.cpp
@@ -69,7 +70,7 @@ target_compile_definitions(PosFiles PRIVATE
 )
 
 target_link_libraries(PosFiles PRIVATE
-  comctl32 shell32 shlwapi ole32 uuid mpr iphlpapi user32 gdi32 ws2_32
+  comctl32 shell32 shlwapi ole32 uuid mpr iphlpapi user32 gdi32 ws2_32 winhttp crypt32
 )
 
 if(MSVC)

@@ -16,6 +16,7 @@
 #include "archive.h"
 #include "help.h"
 #include "sync.h"
+#include "ai.h"
 #include "ftp.h"
 #include "plugins.h"
 #include "wcx.h"
@@ -31,8 +32,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
+#include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 HINSTANCE g_inst = nullptr;
 
@@ -76,7 +80,8 @@ enum : int {
     IDM_DETAIL = 217,        // Ctrl+F2 — подробный вид
     IDM_SORT_NONE = 218,     // Ctrl+F7 — без сортировки
     IDM_HELP = 219,          // F1 — справочник клавиш
-    IDM_PALETTE = 220,       // Ctrl+Shift+P — палитра команд
+    IDM_PALETTE = 220,
+    IDM_AI_TEST = 221,       // «Проверить ИИ…» — разовый запрос к модели       // Ctrl+Shift+P — палитра команд
     IDM_NET_BROWSE = 193,
     IDM_NET_MAP = 194,
     IDM_NET_UNMAP = 195,
@@ -569,6 +574,9 @@ void DeleteFtpTree(FtpConnection& conn, const std::wstring& url, const std::wstr
 
 class App {
 public:
+    ~App() {
+        if (aiThread_.joinable()) aiThread_.detach();   // запрос к ИИ не держит выход
+    }
     bool Create(HINSTANCE inst);
     int Run();
     DWORD OleDragEffect(POINTL pt, DWORD keyState, DropTargetInfo* info = nullptr) const;
@@ -660,6 +668,13 @@ private:
     // Раскладка при входе в строку: панели → строка = английская, внутри строки — не трогаем.
     bool promptHadFocus_ = false;      // фокус уже был в строке
     void PromptFocusGained();
+    // ИИ: запрос уходит в фоновый поток, ответ приходит сообщением WM_APP+310.
+    std::thread aiThread_;
+    std::atomic<bool> aiBusy_{false};
+    std::mutex aiMu_;
+    std::wstring aiAnswer_, aiError_;
+    bool aiAnswerOk_ = false;
+    void RunAiQuery();
     // Автодополнение командной строки (Tab): состояние листания совпадений.
     bool CompletePromptToken();
     void ApplyPromptCompletion(const std::wstring& text, size_t caret);
@@ -972,6 +987,7 @@ void App::BuildMenu() {
 
     HMENU cfg = CreatePopupMenu();
     AppendMenuW(cfg, MF_STRING, IDM_PREFS, L"&Параметры…");
+    AppendMenuW(cfg, MF_STRING, IDM_AI_TEST, L"Проверить &ИИ…");
     AppendMenuW(cfg, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(cfg, MF_STRING, IDM_PLUGINS, L"&Плагины Total Commander…");
     AppendMenuW(cfg, MF_STRING, IDM_QUEUE, L"&Очередь операций…");
@@ -3243,6 +3259,37 @@ static bool IsCmdBuiltin(const std::wstring& program) {
     return false;
 }
 
+// Запрос к ИИ: фраза из строки, ответ придёт в WM_APP+310. Окно не блокируется.
+void App::RunAiQuery() {
+    if (aiBusy_.exchange(true)) {
+        ShowError(L"ИИ ещё думает — дождитесь ответа (Esc не отменяет запрос, только закрывает подсказку)");
+        return;
+    }
+    wchar_t buf[4096]{};
+    GetWindowTextW(prompt_, buf, 4096);
+    const std::wstring phrase = AiPhrase(buf);
+    if (phrase.empty()) {
+        aiBusy_ = false;
+        ShowError(L"Пустой запрос: после «?» нужна фраза");
+        return;
+    }
+    const std::wstring dir = ActivePanel()->Path();
+    if (label_) SetWindowTextW(label_, L"ИИ: запрос…");
+    if (aiThread_.joinable()) aiThread_.join();
+    aiThread_ = std::thread([this, phrase, dir]() {
+        std::wstring answer, error;
+        const bool ok = AiAsk(phrase, dir, answer, error);
+        {
+            std::lock_guard<std::mutex> lock(aiMu_);
+            aiAnswer_ = answer;
+            aiError_ = error;
+            aiAnswerOk_ = ok;
+        }
+        aiBusy_ = false;
+        PostMessageW(hwnd_, WM_APP + 310, 0, 0);
+    });
+}
+
 void App::RunCommandLine() {
     wchar_t buf[4096]{};
     GetWindowTextW(prompt_, buf, 4096);
@@ -3917,6 +3964,25 @@ void App::Dispatch(int id) {
             FindDuplicates(hwnd_, ActivePanel()->Path());
             break;
         }
+        case IDM_AI_TEST: {
+            if (!AiEnabled()) {
+                ShowError(L"ИИ выключен. Включите в PosFiles.ini:\\n\\n[AI]\\nEnabled=1\\nKey=<ключ авторизации>\\n\\n"
+                          L"GigaChat: ключ из личного кабинета, блок [AI] Provider=gigachat.");
+                break;
+            }
+            SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+            std::wstring answer, error;
+            const bool ok = AiAsk(L"покажи файлы текущего каталога", ActivePanel()->Path(), answer, error);
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            if (ok) {
+                MessageBoxW(hwnd_, (L"Модель предложила команду:\\n\\n" + answer).c_str(), L"Проверка ИИ",
+                            MB_ICONINFORMATION | MB_OK);
+            } else {
+                ShowError(error);
+            }
+            break;
+        }
+
         case IDM_PREFS: {
             if (ShowPreferences(hwnd_)) {
                 ApplyUiSettings();
@@ -4591,9 +4657,17 @@ bool App::PreTranslate(const MSG& msg) {
                     }
                 }
                 return true;
-            case VK_RETURN:
+            case VK_RETURN: {
+                // «?фраза» — запрос к модели: команда только вставляется в строку.
+                wchar_t qbuf[4096]{};
+                GetWindowTextW(prompt_, qbuf, 4096);
+                if (AiEnabled() && AiIsQuery(qbuf)) {
+                    RunAiQuery();
+                    return true;
+                }
                 RunCommandLine();
                 return true;
+            }
             case VK_ESCAPE:
                 SetWindowTextW(prompt_, L"");
                 histPos_ = -1;
@@ -5015,6 +5089,26 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // или поле пути. Синхронно снимаем активность с другой панели.
             if ((int)wParam != activeSide_) SetActivePanel((int)wParam);
             return 0;
+
+        case WM_APP + 310: {
+            // Ответ ИИ готов: подставляем команду в строку, но не выполняем её.
+            std::wstring answer, error;
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> lock(aiMu_);
+                answer = aiAnswer_;
+                error = aiError_;
+                ok = aiAnswerOk_;
+            }
+            if (aiThread_.joinable()) aiThread_.join();
+            UpdatePromptLabel();
+            if (ok) {
+                SetPromptText(answer, answer.size(), true);
+            } else {
+                ShowError(error.empty() ? L"ИИ: неизвестная ошибка" : error);
+            }
+            return 0;
+        }
 
         case WM_APP + 306:
             // Фокус ушёл в панель: следующий вход в строку — снова «снаружи», значит

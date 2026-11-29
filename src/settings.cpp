@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "ai.h"
 #include "util.h"
 
 namespace {
@@ -210,6 +211,22 @@ void LoadSettings() {
     s.maskHistory = ReadTabs(L"Panels", L"Mask");
     s.commandHistory = ReadTabs(L"CommandLine", L"Hist");
     s.promptEnglishLayout = ReadInt(L"CommandLine", L"EnglishLayout", 1) != 0;
+
+    s.aiEnabled = ReadInt(L"AI", L"Enabled", 0) != 0;
+    s.aiProvider = ReadStr(L"AI", L"Provider", L"gigachat");
+    s.aiBaseUrl = ReadStr(L"AI", L"BaseUrl");
+    s.aiModel = ReadStr(L"AI", L"Model", L"GigaChat");
+    s.aiScope = ReadStr(L"AI", L"Scope", L"GIGACHAT_API_PERS");
+    {
+        // В INI ключ лежит зашифрованным (DPAPI). Если вписали открытым текстом —
+        // принимаем как есть: при следующем сохранении он зашифруется сам.
+        const std::wstring rawKey = ReadStr(L"AI", L"Key");
+        s.aiKey = AiUnprotectKey(rawKey);
+        if (s.aiKey.empty() && !rawKey.empty()) s.aiKey = rawKey;
+    }
+    s.aiTimeoutSec = ReadInt(L"AI", L"Timeout", 25);
+    if (s.aiTimeoutSec < 5) s.aiTimeoutSec = 5;
+    if (s.aiTimeoutSec > 120) s.aiTimeoutSec = 120;
     s.leftMask = ReadStr(L"Left", L"Mask", L"*.*");
     s.rightMask = ReadStr(L"Right", L"Mask", L"*.*");
 
@@ -288,6 +305,14 @@ void SaveSettings() {
     WriteTabs(L"Panels", L"Mask", s.maskHistory);
     WriteTabs(L"CommandLine", L"Hist", s.commandHistory);
     WriteInt(L"CommandLine", L"EnglishLayout", s.promptEnglishLayout ? 1 : 0);
+
+    WriteInt(L"AI", L"Enabled", s.aiEnabled ? 1 : 0);
+    WriteStr(L"AI", L"Provider", s.aiProvider);
+    WriteStr(L"AI", L"BaseUrl", s.aiBaseUrl);
+    WriteStr(L"AI", L"Model", s.aiModel);
+    WriteStr(L"AI", L"Scope", s.aiScope);
+    WriteStr(L"AI", L"Key", AiProtectKey(s.aiKey));
+    WriteInt(L"AI", L"Timeout", s.aiTimeoutSec);
     WriteStr(L"Left", L"Mask", s.leftMask);
     WriteStr(L"Right", L"Mask", s.rightMask);
 

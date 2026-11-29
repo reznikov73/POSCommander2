@@ -3,6 +3,7 @@
 #include "dialogs.h"
 #include "ftp.h"
 #include "archive.h"
+#include "ai.h"
 #include "zip.h"
 #include "ops.h"
 #include "util.h"
@@ -366,6 +367,33 @@ int RunSelfTest() {
         const std::wstring unknown = NormalizeDir(L"%НЕТ_ТАКОЙ_ПЕРЕМЕННОЙ%");
         rep.Check(unknown.find(L"%НЕТ_ТАКОЙ_ПЕРЕМЕННОЙ%") != std::wstring::npos,
                   L"неизвестная переменная остаётся текстом пути", unknown);
+    }
+
+    // --- ИИ: чистые функции и хранилище ключа (без сети) ---
+    {
+        rep.Check(AiIsQuery(L"?найди pdf"), L"ИИ: строка с «?» распознана как запрос");
+        rep.Check(!AiIsQuery(L"dir /b"), L"ИИ: обычная команда не считается запросом");
+        rep.Check(AiPhrase(L"  ?  найди pdf ") == L"найди pdf", L"ИИ: фраза без «?» и пробелов",
+                  AiPhrase(L"  ?  найди pdf "));
+
+        const std::string esc = AiJsonEscape(L"он сказал \"нет\"");
+        rep.Check(esc.find("\\\"") != std::string::npos, L"ИИ: кавычки экранируются в JSON",
+                  std::wstring(esc.begin(), esc.end()));
+
+        std::wstring content;
+        const bool parsed = AiParseContent(
+            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"dir \\u002Fb\"}}]}", content);
+        rep.Check(parsed && content == L"dir /b", L"ИИ: ответ модели разобран (с \\u-эскейпом)", content);
+
+        rep.Check(AiCleanAnswer(L"```cmd\ndir /b\n```") == L"dir /b", L"ИИ: сняты ``` у команды",
+                  AiCleanAnswer(L"```cmd\ndir /b\n```"));
+        rep.Check(AiCleanAnswer(L"Вот команда:\ndir /b") == L"dir /b", L"ИИ: из пояснения выбрана команда",
+                  AiCleanAnswer(L"Вот команда:\ndir /b"));
+
+        const std::wstring secret = L"ключ-123";
+        const std::wstring stored = AiProtectKey(secret);
+        rep.Check(!stored.empty() && stored != secret, L"ИИ: ключ в INI зашифрован (DPAPI)");
+        rep.Check(AiUnprotectKey(stored) == secret, L"ИИ: ключ расшифровывается обратно");
     }
 
     // --- раскладка командной строки: переключаем только на входе из панелей ---

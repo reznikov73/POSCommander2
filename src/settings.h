@@ -32,7 +32,17 @@ struct Settings {
     std::vector<std::wstring> maskHistory;                   // последние маски файлов (общие, до 8)
     std::wstring leftMask = L"*.*", rightMask = L"*.*";      // текущие маски панелей
     std::vector<std::wstring> commandHistory;                // история командной строки (до 64)
-    bool promptEnglishLayout = true;                         // вход в строку из панелей — английская раскладка
+    bool promptEnglishLayout = true;
+
+    // ИИ для командной строки: «?фраза» → команда, которая только вставляется в строку.
+    // Ключ в памяти открытый, в INI — DPAPI (base64), см. ai.cpp.
+    bool aiEnabled = false;
+    std::wstring aiProvider = L"gigachat";      // gigachat | openai
+    std::wstring aiBaseUrl;                     // пусто — адрес по умолчанию для провайдера
+    std::wstring aiModel = L"GigaChat";
+    std::wstring aiScope = L"GIGACHAT_API_PERS";
+    std::wstring aiKey;
+    int aiTimeoutSec = 25;                         // вход в строку из панелей — английская раскладка
 
     // Сохранённые FTP-профили (пароль в памяти, в INI — обфусцированный).
     std::vector<FtpSite> ftpSites;
