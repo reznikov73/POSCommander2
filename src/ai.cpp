@@ -62,6 +62,22 @@ bool UnBase64(const std::string& text, std::vector<BYTE>& out) {
 
 // ---------- HTTP через WinHTTP ----------
 
+namespace {
+
+// Коды WinHTTP, на которых уже спотыкались: без пояснения «код 12044» ничего не говорит.
+std::wstring HttpErrorHint(DWORD code) {
+    switch (code) {
+        case 12002: return L": таймаут ожидания";
+        case 12007: return L": имя сервера не разрешилось (DNS)";
+        case 12029: return L": нет связи с сервером (сеть, порт или прокси)";
+        case 12044: return L": WinHTTP пытался подставить клиентский сертификат";
+        case 12175: return L": не проверена цепочка сертификата сервера";
+        default: return L"";
+    }
+}
+
+}  // namespace
+
 bool HttpPost(const std::wstring& url, const std::wstring& headers, const std::string& body, int timeoutSec,
               std::string& response, int& status, std::wstring& error) {
     response.clear();
@@ -113,11 +129,19 @@ bool HttpPost(const std::wstring& url, const std::wstring& headers, const std::s
         return false;
     }
 
+    // Клиентский сертификат нам не нужен ни одному провайдеру, а WinHTTP по умолчанию берёт
+    // его из личного хранилища и падает на проверке отзыва — GigaChat отвечал 12044 ещё до
+    // отправки запроса. WINHTTP_NO_CLIENT_CERT_CONTEXT говорит «сертификат не отправлять».
+    if (secure) {
+        WinHttpSetOption(request, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, WINHTTP_NO_CLIENT_CERT_CONTEXT, 0);
+    }
+
     bool ok = false;
     if (!WinHttpSendRequest(request, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
                             headers.empty() ? 0 : (DWORD)-1L, (LPVOID)body.data(), (DWORD)body.size(),
                             (DWORD)body.size(), 0)) {
-        error = L"Запрос не отправлен (код " + std::to_wstring(GetLastError()) + L")";
+        const DWORD code = GetLastError();
+        error = L"Запрос не отправлен (код " + std::to_wstring(code) + HttpErrorHint(code) + L")";
     } else if (!WinHttpReceiveResponse(request, nullptr)) {
         error = L"Нет ответа от сервиса (таймаут " + std::to_wstring(timeoutSec) + L" с)";
     } else {
@@ -234,7 +258,12 @@ bool GigachatToken(const Settings& st, std::wstring& token, std::wstring& error)
 
     std::string value;
     if (!JsonString(response, "access_token", value) || value.empty()) {
-        error = L"GigaChat: в ответе нет access_token (HTTP " + std::to_wstring(status) + L")";
+        if (status == 400 || status == 401) {
+            error = L"GigaChat: ключ авторизации не принят (HTTP " + std::to_wstring(status) +
+                    L") — проверьте [AI] Key (ключ из личного кабинета) и Scope";
+        } else {
+            error = L"GigaChat: в ответе нет access_token (HTTP " + std::to_wstring(status) + L")";
+        }
         return false;
     }
     token = FromUtf8(value);
