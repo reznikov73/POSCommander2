@@ -2874,8 +2874,9 @@ void App::UpdateAiTooltip() {
         case 3: text = L"ИИ выключен — " + aiReason_; break;
         default: text = L"ИИ: " + (aiReason_.empty() ? std::wstring(L"проверка…") : aiReason_); break;
     }
-    // Подсказка инструментов Windows понимает многострочность только через \r\n.
-    text += L"\r\nЩёлкните, чтобы проверить снова";
+    // Подсказка — одной строкой: многострочный текст этот tooltip не показывает
+    // (вторая строка обрезается), поэтому напоминание о щелчке — в конце строки.
+    text += L" · щелчок — проверить снова";
     TOOLINFOW ti{};
     ti.cbSize = sizeof(ti);
     ti.hwnd = hwnd_;
