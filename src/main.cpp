@@ -124,6 +124,7 @@ const int ID_PROMPT_LABEL = 1002;
 const int ID_PROMPT = 1003;
 const int ID_FKEY_FIRST = 1010;
 const int ID_TERM = 1004;            // кнопка «Терминал» справа от командной строки
+const int ID_AI_DOT = 1005;          // точка готовности ИИ слева от строки
 const int ID_OPEN_ITEM = 0x8001;
 
 struct FKeyDef {
@@ -576,6 +577,7 @@ class App {
 public:
     ~App() {
         if (aiThread_.joinable()) aiThread_.detach();   // запрос к ИИ не держит выход
+        if (aiCheckThread_.joinable()) aiCheckThread_.detach();
     }
     bool Create(HINSTANCE inst);
     int Run();
@@ -675,6 +677,19 @@ private:
     std::wstring aiAnswer_, aiError_;
     bool aiAnswerOk_ = false;
     void RunAiQuery();
+    // Индикатор готовности ИИ: точка слева от строки, причина — во всплывающей подсказке.
+    HWND aiDot_ = nullptr;
+    std::thread aiCheckThread_;
+    std::atomic<bool> aiChecking_{false};
+    std::mutex aiCheckMu_;
+    bool aiCheckOk_ = false;
+    std::wstring aiCheckReason_;
+    int aiState_ = -1;                 // -1 не проверяли, 0 проверка, 1 готов, 2 ошибка, 3 выключен
+    std::wstring aiReason_;
+    void StartAiCheck();
+    void ApplyAiCheck(bool ok, const std::wstring& reason);
+    void UpdateAiTooltip();
+    void DrawAiDot(DRAWITEMSTRUCT* dis);
     // Автодополнение командной строки (Tab): состояние листания совпадений.
     bool CompletePromptToken();
     void ApplyPromptCompletion(const std::wstring& text, size_t caret);
@@ -1132,6 +1147,11 @@ void App::CreateChildren() {
                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 10, 10,
                             hwnd_, (HMENU)(INT_PTR)ID_TERM, g_inst, nullptr);
 
+    // Точка готовности ИИ: зелёная — работает, красная — нет, серая — выключен,
+    // жёлтая — идёт проверка. Причина — в подсказке, щелчок — проверить снова.
+    aiDot_ = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                             0, 0, 10, 10, hwnd_, (HMENU)(INT_PTR)ID_AI_DOT, g_inst, nullptr);
+
     // История командной строки из настроек — в выпадающий список.
     history_ = GetSettings().commandHistory;
     for (auto& item : history_) SendMessageW(prompt_, CB_ADDSTRING, 0, (LPARAM)item.c_str());
@@ -1159,6 +1179,16 @@ void App::CreateChildren() {
         }
     }
 
+    if (tip_ && aiDot_) {
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = hwnd_;
+        ti.uId = (UINT_PTR)aiDot_;
+        ti.lpszText = const_cast<LPWSTR>(L"ИИ: проверка…");
+        SendMessageW(tip_, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
+
     ApplyFont();
 
     // Приём файлов, перетащенных из Проводника.
@@ -1184,6 +1214,8 @@ void App::CreateChildren() {
     // Каталоги читаем после первого показа окна: на 100 000 файлов это сотни миллисекунд,
     // и окно не должно их ждать.
     PostMessageW(hwnd_, WM_APP + 101, 0, 0);
+    // Первая проверка готовности ИИ — после показа окна, чтобы старт не ждал сеть.
+    PostMessageW(hwnd_, WM_APP + 312, 0, 0);
 }
 
 // Отложенная загрузка панелей (после показа окна).
@@ -1297,13 +1329,17 @@ void App::Layout() {
     if (dwp) dwp = DeferWindowPos(dwp, left_.Hwnd(), nullptr, 0, panelsY, leftW, panelsH, SWP_NOZORDER);
     if (dwp) dwp = DeferWindowPos(dwp, right_.Hwnd(), nullptr, rightX, panelsY, rightW, panelsH, SWP_NOZORDER);
 
+    const int dotW = promptH;                        // точка ИИ — квадрат в начале строки
     int labelW = Scale(330, dpi_);
     if (labelW > width / 2) labelW = width / 2;
+    if (labelW < dotW * 3) labelW = dotW * 3;
     int bottomY = panelsY + panelsH;
     const int termW = promptH;                       // квадратная кнопка «Терминал», как в TC
     int promptW = width - labelW - termW;
     if (promptW < Scale(80, dpi_)) promptW = Scale(80, dpi_);
-    if (dwp) dwp = DeferWindowPos(dwp, label_, nullptr, 0, bottomY, labelW, promptH, SWP_NOZORDER);
+    if (dwp) dwp = DeferWindowPos(dwp, aiDot_, nullptr, 0, bottomY, dotW, promptH, SWP_NOZORDER);
+    if (dwp)
+        dwp = DeferWindowPos(dwp, label_, nullptr, dotW, bottomY, labelW - dotW, promptH, SWP_NOZORDER);
     if (dwp)
         dwp = DeferWindowPos(dwp, prompt_, nullptr, labelW, bottomY, promptW, promptH, SWP_NOZORDER);
     if (dwp)
@@ -2798,6 +2834,84 @@ void App::DrawTermButton(DRAWITEMSTRUCT* dis) {
     DeleteObject(pen);
 }
 
+// ---------- индикатор готовности ИИ ----------
+
+// Проверка идёт в фоне: OAuth и пробный запрос могут занять секунды.
+void App::StartAiCheck() {
+    if (aiChecking_.exchange(true)) return;
+    aiState_ = 0;
+    aiReason_ = L"проверка…";
+    if (aiDot_) InvalidateRect(aiDot_, nullptr, TRUE);
+    UpdateAiTooltip();
+    if (aiCheckThread_.joinable()) aiCheckThread_.join();
+    aiCheckThread_ = std::thread([this]() {
+        std::wstring reason;
+        const bool ok = AiCheckReady(reason);
+        {
+            std::lock_guard<std::mutex> lock(aiCheckMu_);
+            aiCheckOk_ = ok;
+            aiCheckReason_ = reason;
+        }
+        aiChecking_ = false;
+        PostMessageW(hwnd_, WM_APP + 311, 0, 0);
+    });
+}
+
+void App::ApplyAiCheck(bool ok, const std::wstring& reason) {
+    aiReason_ = reason;
+    aiState_ = GetSettings().aiEnabled ? (ok ? 1 : 2) : 3;
+    if (aiDot_) InvalidateRect(aiDot_, nullptr, TRUE);
+    UpdateAiTooltip();
+}
+
+// Подсказка к точке: что именно готово или почему не работает.
+void App::UpdateAiTooltip() {
+    if (!tip_ || !aiDot_) return;
+    std::wstring text;
+    switch (aiState_) {
+        case 1: text = L"ИИ готов — " + aiReason_; break;
+        case 2: text = L"ИИ не работает — " + aiReason_; break;
+        case 3: text = L"ИИ выключен — " + aiReason_; break;
+        default: text = L"ИИ: " + (aiReason_.empty() ? std::wstring(L"проверка…") : aiReason_); break;
+    }
+    text += L"\nЩёлкните, чтобы проверить снова";
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.hwnd = hwnd_;
+    ti.uId = (UINT_PTR)aiDot_;
+    ti.lpszText = const_cast<LPWSTR>(text.c_str());
+    SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+}
+
+void App::DrawAiDot(DRAWITEMSTRUCT* dis) {
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    FillRect(dc, &rc, (HBRUSH)GetSysColorBrush(COLOR_BTNFACE));
+
+    COLORREF color = RGB(0x96, 0x96, 0x96);            // не проверяли
+    if (aiState_ == 0) color = RGB(0xD6, 0x9E, 0x2E);   // проверка
+    if (aiState_ == 1) color = RGB(0x2E, 0xA0, 0x43);   // готов
+    if (aiState_ == 2) color = RGB(0xC7, 0x3F, 0x3A);   // ошибка
+
+    int d = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (h < d) d = h;
+    d -= Scale(8, dpi_);
+    if (d < Scale(4, dpi_)) d = Scale(4, dpi_);
+    const int cx = (rc.left + rc.right) / 2;
+    const int cy = (rc.top + rc.bottom) / 2;
+
+    HBRUSH brush = CreateSolidBrush(color);
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0x60, 0x60, 0x60));
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    Ellipse(dc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
 // Hover кнопок тулбара: TrackMouseEvent, подсветка при наведении.
 LRESULT CALLBACK App::TbBtnProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR,
                                 DWORD_PTR refData) {
@@ -3966,7 +4080,7 @@ void App::Dispatch(int id) {
         }
         case IDM_AI_TEST: {
             if (!AiEnabled()) {
-                ShowError(L"ИИ выключен. Включите в PosFiles.ini:\\n\\n[AI]\\nEnabled=1\\nKey=<ключ авторизации>\\n\\n"
+                ShowError(L"ИИ выключен. Включите в PosFiles.ini:\n\n[AI]\nEnabled=1\nKey=<ключ авторизации>\n\n"
                           L"GigaChat: ключ из личного кабинета, блок [AI] Provider=gigachat.");
                 break;
             }
@@ -3975,11 +4089,12 @@ void App::Dispatch(int id) {
             const bool ok = AiAsk(L"покажи файлы текущего каталога", ActivePanel()->Path(), answer, error);
             SetCursor(LoadCursorW(nullptr, IDC_ARROW));
             if (ok) {
-                MessageBoxW(hwnd_, (L"Модель предложила команду:\\n\\n" + answer).c_str(), L"Проверка ИИ",
+                MessageBoxW(hwnd_, (L"Модель предложила команду:\n\n" + answer).c_str(), L"Проверка ИИ",
                             MB_ICONINFORMATION | MB_OK);
             } else {
                 ShowError(error);
             }
+            ApplyAiCheck(ok, ok ? (L"ответ модели: " + answer) : error);
             break;
         }
 
@@ -3987,6 +4102,9 @@ void App::Dispatch(int id) {
             if (ShowPreferences(hwnd_)) {
                 ApplyUiSettings();
             }
+            // Настройки ИИ могли поменяться: старый токен GigaChat больше не годится.
+            AiForgetToken();
+            StartAiCheck();
             break;
         }
         case IDM_DIFF: {
@@ -5110,6 +5228,24 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_APP + 311: {
+            // Готовность ИИ проверена в фоне — обновляем точку и подсказку.
+            bool ok = false;
+            std::wstring reason;
+            {
+                std::lock_guard<std::mutex> lock(aiCheckMu_);
+                ok = aiCheckOk_;
+                reason = aiCheckReason_;
+            }
+            if (aiCheckThread_.joinable()) aiCheckThread_.join();
+            ApplyAiCheck(ok, reason);
+            return 0;
+        }
+
+        case WM_APP + 312:
+            StartAiCheck();
+            return 0;
+
         case WM_APP + 306:
             // Фокус ушёл в панель: следующий вход в строку — снова «снаружи», значит
             // раскладку туда переключить можно (см. PromptFocusGained).
@@ -5220,6 +5356,10 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     DrawTermButton(dis);
                     return TRUE;
                 }
+                if (id == ID_AI_DOT) {
+                    DrawAiDot(dis);
+                    return TRUE;
+                }
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
@@ -5244,6 +5384,10 @@ LRESULT App::Proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (id == ID_TERM) {
                 Dispatch(IDM_CONSOLE);
+                return 0;
+            }
+            if (id == ID_AI_DOT) {
+                StartAiCheck();
                 return 0;
             }
             if (id == ID_PROMPT) {

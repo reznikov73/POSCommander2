@@ -480,8 +480,11 @@ void ReadPrefs(SearchState* st, const std::wstring& startDir) {
     GetPrivateProfileStringW(L"Search", L"Mask", L"*", buf, 512, ini.c_str());
     SetWindowTextW(st->mask, buf[0] ? buf : L"*");
 
+    // Где искать — по умолчанию текущий каталог панели, как в TC. Прошлый путь из INI
+    // подставляем только когда панель свой не дала: иначе Alt+F7 из подкаталога открывался
+    // с чужим (обычно родительским) путём от предыдущего поиска.
     GetPrivateProfileStringW(L"Search", L"Dir", L"", buf, 512, ini.c_str());
-    SetWindowTextW(st->dir, buf[0] ? buf : startDir.c_str());
+    SetWindowTextW(st->dir, (!startDir.empty() ? startDir : std::wstring(buf)).c_str());
 
     GetPrivateProfileStringW(L"Search", L"Text", L"", buf, 512, ini.c_str());
     SetWindowTextW(st->text, buf);

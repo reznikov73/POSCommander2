@@ -21,6 +21,14 @@ std::wstring AiPhrase(const std::wstring& line);
 bool AiAsk(const std::wstring& phrase, const std::wstring& dir, std::wstring& answer,
            std::wstring& error);
 
+// Готовность для индикатора: для GigaChat — только OAuth (ключ, сеть, TLS), без модели;
+// для OpenAI-совместимого — короткий пробный запрос. Блокирующий — из фонового потока.
+// reason — почему не готов или чем именно готов (её показывает подсказка точки).
+bool AiCheckReady(std::wstring& reason);
+
+// Сбросить кэш токена GigaChat: после смены ключа/провайдера в Параметрах.
+void AiForgetToken();
+
 // Ключ в INI: DPAPI (привязан к пользователю), наружу — base64.
 std::wstring AiProtectKey(const std::wstring& plain);
 std::wstring AiUnprotectKey(const std::wstring& stored);

@@ -479,6 +479,48 @@ bool AiAsk(const std::wstring& phrase, const std::wstring& dir, std::wstring& an
     return true;
 }
 
+// Готовность ИИ для индикатора: GigaChat проверяем только OAuth (ключ, сеть, TLS),
+// без запроса к модели — иначе каждая проверка тратила бы токены.
+bool AiCheckReady(std::wstring& reason) {
+    const Settings& st = GetSettings();
+    if (!st.aiEnabled) {
+        reason = L"в настройках ([AI] Enabled=0)";
+        return false;
+    }
+    if (st.aiProvider == L"gigachat") {
+        if (st.aiKey.empty()) {
+            reason = L"не задан ключ GigaChat ([AI] Key)";
+            return false;
+        }
+        std::wstring token, error;
+        if (!GigachatToken(st, token, error)) {
+            reason = error;
+            return false;
+        }
+        reason = L"GigaChat, ключ принят, модель " + st.aiModel;
+        return true;
+    }
+
+    const std::wstring base = st.aiBaseUrl.empty() ? DefaultBaseUrl(st.aiProvider) : st.aiBaseUrl;
+    if (base.empty()) {
+        reason = L"не задан адрес сервиса ([AI] BaseUrl)";
+        return false;
+    }
+    std::wstring answer, error;
+    if (!AiAsk(L"ответь одним словом: готов", L"", answer, error)) {
+        reason = error;
+        return false;
+    }
+    reason = L"сервер " + base + L" отвечает";
+    return true;
+}
+
+void AiForgetToken() {
+    std::lock_guard<std::mutex> lock(g_tokenMu);
+    g_token.clear();
+    g_tokenUntil = 0;
+}
+
 std::wstring AiProtectKey(const std::wstring& plain) {
     if (plain.empty()) return {};
     std::vector<BYTE> data(plain.size() * sizeof(wchar_t));
